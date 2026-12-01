@@ -426,7 +426,22 @@ def run_graphrouter(seed: int, emb: Path, scenarios=("PF", "BL", "CF")) -> None:
     _save("graphrouter", seed, {"accuracy": results.get("PF", {}).get("accuracy"), "scenarios": results})
 
 
+def _patch_routellm_mf() -> None:
+    """Bug upstream (811df08): Q se crea con `dim` en vez de `text_dim`.
+
+    Solo funciona si dim == text_dim (su config usa 3584 sin proyección); con
+    dim=128 + use_proj (apéndice B.3) revienta al copiar los embeddings.
+    """
+    f = LLMRB / "baselines/RouteLLM/routers/matrix_factorization/train_matrix_factorization.py"
+    src = f.read_text()
+    bad = "self.Q = torch.nn.Embedding(num_prompts, dim)"
+    if bad in src:
+        f.write_text(src.replace(bad, "self.Q = torch.nn.Embedding(num_prompts, text_dim)"))
+        print(f"parche aplicado: {f}")
+
+
 def run_routellm(seed: int, emb: Path) -> None:
+    _patch_routellm_mf()
     pair = f"{STRONG}__vs__{WEAK}"
     data_dir = LLMRB / "baselines/RouteLLM/data" / f"seed{seed}_split{SPLIT}_{pair}"
     work = OUT / "routellm" / f"seed{seed}"
