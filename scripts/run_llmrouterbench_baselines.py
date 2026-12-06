@@ -93,7 +93,9 @@ def ensure_checkout() -> None:
 
 def embedding_config() -> Path:
     """Config de embeddings de upstream apuntando al servidor local (sin caché MySQL)."""
-    path = OUT / "embedding_config_local.yaml"
+    # Un fichero por puerto: con varios trabajos Slurm a la vez, un fichero compartido
+    # hacía que todos apuntaran al servidor de embeddings del último en escribirlo.
+    path = OUT / "_emb" / f"embedding_config_{PORT}.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         "embedding_model:\n"
@@ -120,7 +122,7 @@ def ensure_embedding_server() -> subprocess.Popen | None:
 
     if up():
         return None
-    log = OUT / "embedding_server.log"
+    log = OUT / "_emb" / f"embedding_server_{PORT}.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     proc = subprocess.Popen(
         [str(PY), str(ROOT / "scripts" / "embedding_server.py"), "serve", "--port", str(PORT)],
