@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import importlib.metadata
 import json
+import os
 import platform
 import sys
 import time
@@ -25,6 +26,10 @@ from generate.backends import GenRequest, VLLMBackend
 from routedata.pricing import derive_selfhost_prices, scale_prices
 
 DEFAULT_POOL = ROOT / "configs" / "pool_openweights.yaml"
+
+# main() inicializa CUDA (torch.cuda.is_available) antes de crear el motor de vLLM; con el
+# arranque por defecto (fork) el subproceso del motor no puede reinicializar CUDA.
+os.environ.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
 
 
 def _build_prompt(tokenizer: Any, target_tokens: int) -> str:
