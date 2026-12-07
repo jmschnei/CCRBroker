@@ -58,14 +58,19 @@ measure)
     done
     ;;
 collect)
-    cat outputs/phase0/throughput/*.jsonl >outputs/phase0/throughput.jsonl
+    # solo mediciones del método v2 (las anteriores dividían entrada y salida por el mismo tiempo)
+    cat outputs/phase0/throughput/*.jsonl | grep '"method": "v2' >outputs/phase0/throughput.jsonl
     python3 - <<'EOF'
 import json
+print(f"{'modelo':42} {'GPU':30} {'conc':>5} {'prefill tok/s':>14} {'decode tok/s':>13} {'USD/Mtok in':>12} {'out':>7}")
 for line in open("outputs/phase0/throughput.jsonl"):
-    r = json.loads(line); b = r["benchmark"]; c = r["gpu_cost"]
-    print(f"{r['model']:42} {r['gpu_count']}x{r['hardware'][0]:28} "
-          f"prefill {b['prefill_tokens_per_second']:8.0f} tok/s  decode {b['decode_tokens_per_second']:7.0f} tok/s  "
-          f"USD/Mtok in {c['usd_per_million_input_tokens']:.3f} out {c['usd_per_million_output_tokens']:.3f}")
+    r = json.loads(line)
+    gpu = f"{r['gpu_count']}x{r['hardware'][0]}"
+    for lv in r["benchmark"]["levels"]:
+        p = lv["prices"]
+        print(f"{r['model']:42} {gpu:30} {lv['concurrency']:5d} "
+              f"{lv['prefill_tokens_per_second']:14.0f} {lv['decode_tokens_per_second']:13.0f} "
+              f"{p['usd_per_million_input_tokens']:12.3f} {p['usd_per_million_output_tokens']:7.3f}")
 EOF
     ;;
 list)

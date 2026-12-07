@@ -18,6 +18,7 @@ class GenRequest:
     seed: int = 0
     enable_thinking: bool | None = None  # Qwen3-like; None = no aplica
     stop: list | None = None
+    ignore_eos: bool = False  # generar exactamente max_tokens (benchmarks de throughput)
     meta: dict = field(default_factory=dict)  # NO se envía al modelo (solo para el mock/trazas)
 
 
@@ -74,7 +75,12 @@ class VLLMBackend:
         t0 = time.time()
         sps = [
             SamplingParams(
-                temperature=r.temperature, top_p=r.top_p, seed=r.seed, max_tokens=r.max_tokens, stop=r.stop
+                temperature=r.temperature,
+                top_p=r.top_p,
+                seed=r.seed,
+                max_tokens=r.max_tokens,
+                stop=r.stop,
+                ignore_eos=r.ignore_eos,
             )
             for r in reqs
         ]
