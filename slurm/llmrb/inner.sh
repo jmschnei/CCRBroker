@@ -4,6 +4,7 @@
 #   inner.sh precompute  GPU: regenera la lista de textos y rellena la caché SQLite de embeddings
 #   inner.sh routers     CPU: routers para una semilla (SEED o índice del array de Slurm); solo lee
 #                        la caché de embeddings, nunca carga el modelo
+#   inner.sh compare     CPU: routers frente a mejor modelo único / oráculos, mismo split y métrica
 set -euo pipefail
 source "$(dirname "$0")/config.sh"
 cd "$REPO_DIR"
@@ -87,6 +88,10 @@ routers)
     export EMB_CACHE_ONLY=1
     "$LLMRB_PY" scripts/embedding_server.py check --texts outputs/embeddings/texts.jsonl
     "$LLMRB_PY" scripts/run_llmrouterbench_baselines.py run --routers "$ROUTERS" --seeds "$SEED"
+    ;;
+
+compare)
+    "$LLMRB_PY" scripts/run_llmrouterbench_baselines.py compare
     ;;
 
 *)

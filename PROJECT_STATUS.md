@@ -23,7 +23,7 @@
 
 ## Fase 1 · Reproducción de routers publicados (LLMRouterBench)
 
-- ✅ Cinco routers reproducidos desde las implementaciones de upstream (LLMRouterBench en `811df08`): Avengers, EmbedLLM, GraphRouter, Avengers-Pro y RouteLLM. Escenario rendimiento-coste de upstream (`config/baseline_config_performance_cost.yaml`), split 70/30, semillas 42, 999, 2024, 2025 y 3407. Embeddings `gte_Qwen2-7B-instruct` servidos en local (`scripts/embedding_server.py`), truncados a 8192 tokens del modelo.
+- ✅ Cinco routers reproducidos desde las implementaciones de upstream (LLMRouterBench en `811df08`): Avengers, EmbedLLM, GraphRouter, Avengers-Pro y RouteLLM. Cada router en el escenario de upstream con el que se publica: Avengers y EmbedLLM en el de rendimiento (`config/baseline_config.yaml`: 20 modelos de ~7–9B, 15 datasets, Tabla 11 del paper); GraphRouter, Avengers-Pro y RouteLLM en el de rendimiento-coste (`config/baseline_config_performance_cost.yaml`: 13 modelos grandes, 10 datasets, Tabla 12). Split 70/30 de upstream, semillas 42, 999, 2024, 2025 y 3407. Embeddings `gte_Qwen2-7B-instruct` servidos en local (`scripts/embedding_server.py`), truncados a 8192 tokens del modelo.
 - Resultados (precisión media por dataset, %, media ± desviación entre semillas; ejecutado el 2026-12-07):
 
 | Router | Nuestro | Paper | Diferencia |
@@ -37,7 +37,7 @@
 - Cuatro routers quedan dentro de una desviación del paper; GraphRouter queda dentro de su propia dispersión, la mayor de los cinco (sin embeddings a cero: lo comprueba el orquestador). Se reproduce el orden y que los routers quedan próximos entre sí.
 - Cambios a upstream: el parche de `text_dim` en el entrenamiento MF de RouteLLM (bug de upstream) y el servidor de embeddings local en lugar de su API.
 - Ejecución: `slurm/llmrb/` y `docs/slurm_llmrouterbench.md`. Los embeddings se calculan en GPU en `precompute`; los routers corren en CPU leyendo solo la caché. Los resultados están en el cluster (`outputs/llmrouterbench_repro/`, fuera de git).
-- Pendiente: compararlos con las baselines locales en el mismo escenario. Las baselines de arriba usan el escenario de rendimiento (20 modelos, 15 datasets), no el de rendimiento-coste, así que las cifras no son directamente comparables.
+- Pendiente: compararlos con puntos de referencia en su mismo escenario, split y métrica (aleatorio, mejor modelo único elegido en train, mejor modelo por dataset y oráculo por consulta): `python scripts/run_llmrouterbench_baselines.py compare`, o `./slurm/llmrb/submit.sh compare` en el cluster. Las baselines locales de arriba usan los mismos 20 modelos y 15 datasets que Avengers y EmbedLLM, pero con su propio split.
 
 ## Fase 0 · Infraestructura
 

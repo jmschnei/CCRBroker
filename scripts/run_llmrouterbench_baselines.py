@@ -571,6 +571,150 @@ def export_texts(dest: Path) -> None:
     print(f"→ {dest}", flush=True)
 
 
+# Puntos de referencia con el MISMO split de upstream y la misma métrica que los routers
+# (media por dataset de la precisión en test, %). Se ejecuta con el Python de upstream.
+REFS_CODE = """
+import json, random, sys
+from collections import defaultdict
+from baselines import BaselineDataLoader
+cfg, split, seeds, out = sys.argv[1], float(sys.argv[2]), [int(s) for s in sys.argv[3].split(",")], sys.argv[4]
+loader = BaselineDataLoader(cfg)
+records = loader.load_all_records()
+
+def table(recs):
+    # {dataset: {prompt: {modelo: score}}}
+    t = defaultdict(lambda: defaultdict(dict))
+    for r in recs:
+        t[r.dataset_id][r.prompt][r.model_name] = float(r.score)
+    return t
+
+def per_dataset_mean(t, pick):
+    # pick(dataset, {modelo: score}) -> score elegido; media por prompt y luego por dataset
+    accs = [sum(pick(d, s) for s in prompts.values()) / len(prompts) for d, prompts in t.items()]
+    return 100.0 * sum(accs) / len(accs)
+
+def model_means(t):
+    # precisión media por dataset de cada modelo: {modelo: {dataset: acc}}
+    acc = defaultdict(dict)
+    for d, prompts in t.items():
+        models = {m for s in prompts.values() for m in s}
+        for m in models:
+            acc[m][d] = sum(s.get(m, 0.0) for s in prompts.values()) / len(prompts)
+    return acc
+
+res = {}
+for seed in seeds:
+    train, test = loader.split_by_dataset_then_prompt(records, train_ratio=split, random_seed=seed)
+    tr, te = table(train), table(test)
+    mm = model_means(tr)
+    datasets = sorted(tr)
+    best_single = max(mm, key=lambda m: sum(mm[m].get(d, 0.0) for d in datasets) / len(datasets))
+    best_per_ds = {d: max(mm, key=lambda m: mm[m].get(d, 0.0)) for d in datasets}
+    res[seed] = {
+        "random": per_dataset_mean(te, lambda d, s: sum(s.values()) / len(s)),
+        "best_single": per_dataset_mean(te, lambda d, s: s.get(best_single, 0.0)),
+        "best_single_model": best_single,
+        "dataset_oracle": per_dataset_mean(te, lambda d, s: s.get(best_per_ds.get(d), 0.0)),
+        "oracle": per_dataset_mean(te, lambda d, s: max(s.values())),
+        "n_test_prompts": sum(len(p) for p in te.values()),
+        "n_models": len(mm),
+        "n_datasets": len(datasets),
+    }
+json.dump(res, open(out, "w"), indent=2)
+print(json.dumps({s: {k: v for k, v in r.items() if k != "best_single_model"} for s, r in res.items()}))
+"""
+
+# escenario de cada router (configuración de upstream con la que se entrena y evalúa)
+SCENARIO = {
+    "avengers": "performance",
+    "embedllm": "performance",
+    "graphrouter": "performance_cost",
+    "avengers_pro": "performance_cost",
+    "routellm": "performance_cost",
+}
+SCENARIO_CFG = {"performance": PERF_CFG, "performance_cost": COST_CFG}
+REF_NAMES = {
+    "random": "aleatorio (media de modelos)",
+    "best_single": "mejor modelo único (elegido en train)",
+    "dataset_oracle": "mejor modelo por dataset (elegido en train)",
+    "oracle": "oráculo por consulta",
+}
+
+
+def compare(seeds: list[int]) -> dict[str, Any]:
+    """Routers frente a los puntos de referencia, por escenario, con el mismo split y la misma métrica."""
+    import statistics as st
+
+    out: dict[str, Any] = {}
+    for scen, cfg in SCENARIO_CFG.items():
+        dest = OUT / "reference" / f"{scen}.json"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        _run(
+            [PY, "-c", REFS_CODE, cfg, SPLIT, ",".join(map(str, seeds)), dest.resolve()],
+            OUT / "reference" / f"{scen}.log",
+        )
+        refs = {int(s): r for s, r in json.loads(dest.read_text()).items()}
+        rows: dict[str, dict[str, Any]] = {}
+        for key in REF_NAMES:
+            vals = [refs[s][key] for s in seeds]
+            rows[key] = {
+                "mean": st.mean(vals),
+                "std": st.stdev(vals) if len(vals) > 1 else 0.0,
+                "seeds": len(vals),
+            }
+        for router, sc in SCENARIO.items():
+            if sc != scen:
+                continue
+            accs = {}
+            for s in seeds:
+                f = OUT / router / f"seed{s}.json"
+                if f.exists() and json.loads(f.read_text()).get("accuracy") is not None:
+                    accs[s] = json.loads(f.read_text())["accuracy"]
+            if accs:
+                vals = list(accs.values())
+                # brecha cerrada entre el mejor modelo único y el oráculo, emparejada por semilla
+                closed = [
+                    (accs[s] - refs[s]["best_single"]) / (refs[s]["oracle"] - refs[s]["best_single"])
+                    for s in accs
+                ]
+                rows[router] = {
+                    "mean": st.mean(vals),
+                    "std": st.stdev(vals) if len(vals) > 1 else 0.0,
+                    "seeds": len(vals),
+                    "vs_best_single": st.mean(accs[s] - refs[s]["best_single"] for s in accs),
+                    "gap_closed": st.mean(closed),
+                }
+        first = refs[seeds[0]]
+        out[scen] = {
+            "config": cfg,
+            "n_models": first["n_models"],
+            "n_datasets": first["n_datasets"],
+            "best_single_model": sorted({refs[s]["best_single_model"] for s in seeds}),
+            "rows": rows,
+        }
+    (OUT / "compare.json").write_text(json.dumps(out, indent=2, ensure_ascii=False))
+    for scen, v in out.items():
+        print(f"\n== {scen}: {v['n_models']} modelos, {v['n_datasets']} datasets ({v['config']})")
+        print(f"   mejor modelo único: {', '.join(v['best_single_model'])}")
+        print(f"   {'':46} {'precisión %':>15} {'vs mejor único':>15} {'brecha cerrada':>15}")
+        order = [
+            "random",
+            "best_single",
+            *[r for r in v["rows"] if r not in REF_NAMES],
+            "dataset_oracle",
+            "oracle",
+        ]
+        for k in order:
+            r = v["rows"][k]
+            name = REF_NAMES.get(k, f"router: {k}")
+            extra = (
+                f"{r['vs_best_single']:+15.2f} {100 * r['gap_closed']:14.1f}%" if "gap_closed" in r else ""
+            )
+            print(f"   {name:46} {r['mean']:7.2f} ± {r['std']:4.2f} {extra}")
+    print(f"\n→ {(OUT / 'compare.json').relative_to(ROOT)}")
+    return out
+
+
 ROUTERS = {
     "avengers": run_avengers,
     "embedllm": run_embedllm,
@@ -611,7 +755,7 @@ def summary() -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=("setup", "texts", "run", "summary"))
+    ap.add_argument("cmd", choices=("setup", "texts", "run", "summary", "compare"))
     ap.add_argument("--texts-out", type=Path, default=ROOT / "outputs" / "embeddings" / "texts.jsonl")
     ap.add_argument("--routers", default=",".join(ROUTERS))
     ap.add_argument("--seeds", default=",".join(map(str, SEEDS)))
@@ -626,6 +770,9 @@ def main(argv: list[str] | None = None) -> None:
         REUSE = True
     if a.cmd == "summary":
         summary()
+        return
+    if a.cmd == "compare":
+        compare([int(s) for s in a.seeds.split(",")])
         return
     ensure_checkout()
     if a.cmd == "setup":
