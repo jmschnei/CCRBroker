@@ -78,6 +78,8 @@ routers)
     cp "$EMB_CACHE_SRC" "$LOCAL"
     export EMB_CACHE="$LOCAL"
     trap 'rm -f "$LOCAL"' EXIT
+    # el modelo ya está descargado (paso setup): sin descargas en paralelo sobre la caché compartida de HF
+    export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
     "$LLMRB_PY" scripts/run_llmrouterbench_baselines.py run --routers "$ROUTERS" --seeds "$SEED"
     ;;
 

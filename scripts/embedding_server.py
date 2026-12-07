@@ -152,10 +152,16 @@ def _free_accelerator_memory() -> None:
 
 def serve(port: int, cache: EmbeddingCache, enc_factory) -> None:
     state: dict = {"enc": None}
+    load_lock = threading.Lock()
 
     def encoder() -> Encoder:
+        # Carga perezosa: si todo está en caché, no se carga el modelo. El lock evita que varias
+        # peticiones simultáneas carguen el modelo a la vez (memoria agotada, "meta tensor").
         if state["enc"] is None:
-            state["enc"] = enc_factory()  # carga perezosa: si todo está en caché, no se carga el modelo
+            with load_lock:
+                if state["enc"] is None:
+                    print("Cargando el modelo (fallo de caché)...", flush=True)
+                    state["enc"] = enc_factory()
         return state["enc"]
 
     class Handler(BaseHTTPRequestHandler):
@@ -177,6 +183,15 @@ def serve(port: int, cache: EmbeddingCache, enc_factory) -> None:
                 self._send(404, {"error": "not found"})
 
         def do_POST(self):
+            try:
+                self._embeddings()
+            except Exception as e:  # responder 500 en vez de cortar la conexión sin respuesta
+                import traceback
+
+                traceback.print_exc()
+                self._send(500, {"error": {"message": f"{type(e).__name__}: {e}"}})
+
+        def _embeddings(self):
             if self.path.rstrip("/") != "/v1/embeddings":
                 return self._send(404, {"error": "not found"})
             req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
