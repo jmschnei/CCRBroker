@@ -1,7 +1,7 @@
 # Estado del Proyecto: Routedata
 
-**Fecha de verificación:** 2026-11-09
-**Estado:** ✅ Ingestión validada y evaluación local de Fase 1 ejecutada; reproducción de routers publicados y RouterArena pendientes.
+**Fecha de verificación:** 2026-12-07
+**Estado:** ✅ Ingestión validada, evaluación local de Fase 1 ejecutada y 5 routers publicados de LLMRouterBench reproducidos con 5 semillas (cluster Pegasus). ✅ Fase 0 medida para los 7 modelos de 1 GPU. Pendientes: RouterArena `sub_10`, comparación routers/baselines en el mismo escenario y los 2 modelos grandes de la Fase 0.
 
 ## Resumen
 
@@ -21,14 +21,44 @@
 - Split contrastado con el loader upstream: por dataset y prompt, sin fuga entre train/test. Este trabajo usa la proporción 70/30 y cinco semillas del PLAN; el API upstream es configurable y sus defaults públicos son distintos en algunos adaptadores.
 - RouterArena `sub_10` (809 preguntas; commit `a4a062ce3313b56bb09c042e1bc37b61d34e3bd8`) está descargado como holdout, preservando `Context` y `Options`, marcado `eval_only`. No hay respuestas de modelos para puntuarlo; la evaluación externa de calidad sigue pendiente de inferencia en GPU. No se ha usado RouterArena para entrenar ni ajustar.
 
+## Fase 1 · Reproducción de routers publicados (LLMRouterBench)
+
+- ✅ Cinco routers reproducidos desde las implementaciones de upstream (LLMRouterBench en `811df08`): Avengers, EmbedLLM, GraphRouter, Avengers-Pro y RouteLLM. Escenario rendimiento-coste de upstream (`config/baseline_config_performance_cost.yaml`), split 70/30, semillas 42, 999, 2024, 2025 y 3407. Embeddings `gte_Qwen2-7B-instruct` servidos en local (`scripts/embedding_server.py`), truncados a 8192 tokens del modelo.
+- Resultados (precisión media por dataset, %, media ± desviación entre semillas; ejecutado el 2026-12-07):
+
+| Router | Nuestro | Paper | Diferencia |
+|---|---:|---:|---:|
+| Avengers | 72,32 ± 0,93 | 71,94 | +0,38 |
+| EmbedLLM | 71,77 ± 1,07 | 71,24 | +0,53 |
+| GraphRouter (Performance First) | 66,36 ± 2,58 | 67,79 | −1,43 |
+| Avengers-Pro (α = 1) | 68,43 ± 1,42 | 68,58 | −0,15 |
+| RouteLLM | 68,32 ± 0,70 | 67,67 | +0,65 |
+
+- Cuatro routers quedan dentro de una desviación del paper; GraphRouter queda dentro de su propia dispersión, la mayor de los cinco (sin embeddings a cero: lo comprueba el orquestador). Se reproduce el orden y que los routers quedan próximos entre sí.
+- Cambios a upstream: el parche de `text_dim` en el entrenamiento MF de RouteLLM (bug de upstream) y el servidor de embeddings local en lugar de su API.
+- Ejecución: `slurm/llmrb/` y `docs/slurm_llmrouterbench.md`. Los embeddings se calculan en GPU en `precompute`; los routers corren en CPU leyendo solo la caché. Los resultados están en el cluster (`outputs/llmrouterbench_repro/`, fuera de git).
+- Pendiente: compararlos con las baselines locales en el mismo escenario. Las baselines de arriba usan el escenario de rendimiento (20 modelos, 15 datasets), no el de rendimiento-coste, así que las cifras no son directamente comparables.
+
 ## Fase 0 · Infraestructura
 
 - ✅ SHA de commit fijados para los 9 modelos del pool y los 3 jueces; verificados contra la API de Hugging Face el 2026-11-13 (`revision_checked_at`).
 - ✅ `python tests/test_synthetic.py`: 7 pruebas pasan; última suite completa (2026-11-13): 53 pasan.
 - ✅ Añadido `scripts/benchmark_vllm.py` y el target `make phase0-measure` para medir throughput agregado, derivar precios y guardar resultados en JSONL.
-- ⏸️ Gate aún abierto: el host disponible es un Mac M2 Max, no tiene NVIDIA/CUDA y no tiene vLLM; no se han medido tok/s reales ni derivado precios. El coste GPU A100 de `pool_openweights.yaml` continúa siendo un supuesto.
+- ✅ Throughput medido el 2026-12-07 en el cluster (1× H100 80GB HBM3, vLLM 0.18.1) para los 7 modelos de 1 GPU, con `scripts/benchmark_vllm.py` (método v2): prefill (`max_tokens=1`) y decode (256 tokens fijos, `ignore_eos`) por separado, 512 tokens de entrada, sin caché de prefijos, con 8, 64 y 256 peticiones simultáneas. Ejecución: `slurm/phase0/`.
+- Precio de referencia: 3,49 USD/GPU-hora, H100 SXM 80GB bajo demanda en https://jarvislabs.ai/pricing (consultado el 2026-12-07; la página no lleva fecha), con utilización 0,6. Los precios se recalculan sin volver a medir (`./slurm/phase0/submit.sh collect`).
 
-Para completar el gate, ejecutar la medición en Linux/NVIDIA con una tarifa verificada del proveedor; repetirla para cada modelo que vaya a usarse en Fase 1 y conservar `outputs/phase0/throughput.jsonl` como evidencia.
+| Modelo | Decode tok/s (256 / 64) | USD/Mtok entrada (256) | USD/Mtok salida (256 / 64) |
+|---|---:|---:|---:|
+| Qwen/Qwen3-0.6B | 28 836 / 18 478 | 0,004 | 0,056 / 0,087 |
+| Qwen/Qwen2.5-Coder-7B-Instruct | 22 220 / 8 691 | 0,034 | 0,073 / 0,186 |
+| zai-org/GLM-Z1-9B-0414 | 19 558 / 7 441 | 0,043 | 0,083 / 0,217 |
+| meta-llama/Llama-3.1-8B-Instruct | 15 347 / 7 232 | 0,037 | 0,105 / 0,223 |
+| deepseek-ai/DeepSeek-R1-0528-Qwen3-8B | 14 751 / 6 939 | 0,037 | 0,110 / 0,233 |
+| Qwen/Qwen3-8B | 14 688 / 6 939 | 0,037 | 0,110 / 0,233 |
+| google/gemma-2-9b-it | 6 091 / 4 697 | 0,044 | 0,265 / 0,344 |
+
+- Lectura: las cifras con 256 peticiones son el mejor caso (salidas cortas); para presupuestar la Fase 2 es más prudente la columna de 64, porque los modelos de razonamiento generarán miles de tokens. Gemma-2 tiene el decode más lento; la hipótesis, sin verificar, es su mayor caché de atención por token.
+- ⏸️ Gate pendiente solo para Llama-3.1-70B (TP=4) y Qwen3-235B-A22B (TP=8): `MODELS=large ./slurm/phase0/submit.sh setup` y `measure`. Los resultados por modelo están en el cluster (`outputs/phase0/`, fuera de git).
 
 ## Dataset unificado
 
@@ -91,7 +121,9 @@ Agentes disponibles: `random`, `cost`, `quality`, `latency`, `hybrid` y `heurist
 
 ### Próximos
 - [ ] Integrar R2-Bench en un flujo separado o por lotes, preservando IDs, scores ausentes y su procedencia.
-- [ ] Reproducir al menos cinco métodos publicados del benchmark con sus implementaciones/configuraciones y comparar con las baselines locales.
+- [x] Reproducir al menos cinco métodos publicados del benchmark con sus implementaciones/configuraciones (2026-12-07).
+- [ ] Comparar los routers reproducidos con las baselines locales en el mismo escenario.
+- [ ] Medir en Fase 0 los dos modelos multi-GPU (Llama-3.1-70B, Qwen3-235B-A22B).
 - [ ] Generar resultados para los candidatos y evaluar calidad en RouterArena `sub_10` sin entrenar ni ajustar con su contenido.
 - [ ] Validar agentes con datos reales y documentar métricas.
 - [ ] Completar flujos de generación/evaluación de Fases 2–5 y comprobar sus criterios de paso.

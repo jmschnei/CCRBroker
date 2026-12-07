@@ -36,6 +36,8 @@ Resultados macro por dataset (media ± desviación entre cinco splits): random 0
 
 **No declarar completa la Fase 1 aún:** los routers ejecutados son seis baselines implementados para esta evaluación, no cinco métodos publicados reproducidos desde sus implementaciones originales; falta evaluar calidad en RouterArena `sub_10`. Ese split (809 consultas, commit `a4a062ce3313b56bb09c042e1bc37b61d34e3bd8`) está descargado, con `Context`/`Options` preservados y `eval_only`, pero faltan inferencias de candidatos en GPU. La ejecución inicial de ArenaHard sigue disponible separadamente en `outputs/phase1/llmrouterbench_arenahard.json`.
 
+**Actualización (2026-12-07):** reproducidos cinco routers publicados (Avengers, EmbedLLM, GraphRouter, Avengers-Pro, RouteLLM) con sus implementaciones de upstream, split 70/30 y las cinco semillas; cuatro quedan dentro de una desviación del paper y GraphRouter dentro de su propia dispersión (detalle en `PROJECT_STATUS.md`). Para cerrar la Fase 1 faltan RouterArena `sub_10` y la comparación con las baselines locales en el mismo escenario.
+
 **Fase 2 · ConfigRoute (semanas 3–8).** Piloto de 1 000 consultas para calibrar GPU-horas, luego la escala completa (ver §4). Etiquetado: verificadores primero, jueces en conjunto para tareas abiertas, 500 ítems humanos.
 *Entregables:* E3, E7, E8. *Paso si:* el juez alcanza Pearson ≥ 0,8 y κ ≥ 0,7 frente a humanos, y el cumplimiento de la restricción de longitud es ≥ 80 % en los modelos grandes.
 
