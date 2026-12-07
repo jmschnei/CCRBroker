@@ -4,7 +4,9 @@
 
 # --- Rutas ------------------------------------------------------------------------------
 REPO_DIR="${REPO_DIR:-/netscratch/$USER/own_broker}"
-SCRATCH="${SCRATCH:-/netscratch/$USER}"
+# exportado: dentro del contenedor el usuario es root y /netscratch/$USER sería /netscratch/root
+# (no montado, se pierde al terminar). Se fija en el host y el contenedor lo hereda.
+export SCRATCH="${SCRATCH:-/netscratch/$USER}"
 
 # --- Slurm / contenedor (ajustar a lo que muestren `sinfo -s` y `ls /enroot`) ------------
 IMAGE="${IMAGE:-/enroot/nvcr.io_nvidia_pytorch_24.12-py3.sqsh}"

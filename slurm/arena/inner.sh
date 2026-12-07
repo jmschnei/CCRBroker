@@ -11,7 +11,11 @@ export PYTHONUNBUFFERED=1 TOKENIZERS_PARALLELISM=false
 export VLLM_WORKER_MULTIPROC_METHOD=spawn
 PY="$REPO_DIR/.venv-vllm/bin/python"
 [ -x "$PY" ] || { echo "falta .venv-vllm: ejecuta antes ./slurm/phase0/submit.sh setup" >&2; exit 1; }
-command -v uv >/dev/null || { echo "falta uv en $TOOLS_BIN: ejecuta antes ./slurm/phase0/submit.sh setup" >&2; exit 1; }
+# uv en netscratch (lo instala `./slurm/llmrb/submit.sh setup`; si falta, se instala aquí)
+if ! command -v uv >/dev/null; then
+    mkdir -p "$TOOLS_BIN"
+    curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$TOOLS_BIN" sh
+fi
 
 echo "[$(date -Is)] $(hostname) paso=$1 job=${SLURM_JOB_ID:-?} model=${MODEL:-} models=${ARENA_MODELS:-}"
 
