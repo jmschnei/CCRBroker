@@ -22,8 +22,17 @@ estos montajes:
 | Paso | Recursos (por defecto) | Qué hace | Duración estimada |
 |---|---|---|---|
 | `setup` | CPU, 8 cores, 32 GB, 3 h | Instala uv; clona LLMRouterBench en `811df08`; descarga y extrae `bench-release` (1,2 GB → 6,5 GB); crea `.venv` (Python 3.11); descarga el modelo (15 GB); genera `texts.jsonl` | 30–60 min |
-| `precompute` | 1 GPU, 64 GB, 6 h | Rellena la caché SQLite de embeddings (10,3 M tokens) | < 1 h en A100 |
-| `routers <seed>` | 1 GPU, 16 cores, 128 GB, 48 h | Los 5 routers para una semilla | sin medir todavía (GraphRouter: 3 × 10 000 épocas) |
+| `precompute` | 1 GPU, 64 GB, 6 h | Regenera `texts.jsonl` y rellena la caché SQLite de embeddings (10,3 M tokens) | < 1 h en A100; minutos si solo faltan unos pocos |
+| `routers <seed>` | **CPU**, 16 cores, 128 GB, 48 h | Los 5 routers para una semilla; solo leen la caché de embeddings | ~13 h por semilla (medido en GPU) |
+
+**Reparto GPU / CPU.** La GPU solo hace falta para calcular embeddings con gte-Qwen2-7B, y eso
+se hace entero en `precompute`. `texts.jsonl` incluye todo lo que los routers piden al servidor:
+los prompts, las descripciones de modelos y tareas de GraphRouter y las variantes recortadas que
+manda el cliente de upstream (se queda con los últimos 25 000 tokens tiktoken de los prompts
+largos). Los trabajos de `routers` corren sin GPU con `EMB_CACHE_ONLY=1`: el servidor nunca carga
+el modelo, y el trabajo comprueba al empezar que la caché está completa. Si no lo está, termina
+enseguida con `N sin embedding`: repite `precompute`. `ROUTERS_GPU=1` vuelve a pedir GPU para los
+routers (solo acelera el entrenamiento de EmbedLLM, GraphRouter y RouteLLM).
 
 Todo lo que se descarga o genera se queda en `/netscratch/$USER`: el repo, `$HF_HOME`, la caché
 de uv y su Python 3.11, y `outputs/`. En `$HOME` no se escribe nada.
@@ -114,9 +123,9 @@ for s in 999 2024 2025 3407; do ./slurm/llmrb/submit.sh routers $s; done
 ```
 
 Cada trabajo de router copia la caché de embeddings a disco local (`$TMPDIR`) y arranca su propio
-servidor de embeddings en un puerto distinto. Así varias semillas pueden correr a la vez, incluso
-en el mismo nodo. El modelo de 7B solo se carga en GPU si falta algún texto en la caché; en la
-práctica pasa solo con las descripciones de modelos y tareas que embebe GraphRouter.
+servidor de embeddings en un puerto distinto, con su propio fichero de configuración en
+`outputs/llmrouterbench_repro/_emb/`. Así varias semillas pueden correr a la vez, incluso en el
+mismo nodo.
 
 **Embeddings sin truncado propio** (alternativa a la desviación de 8192 tokens): se escribe en
 otra caché, `gte_qwen2_7b_L32768.sqlite`, y hay que usarla de forma coherente en `precompute` y

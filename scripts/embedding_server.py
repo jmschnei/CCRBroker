@@ -13,6 +13,10 @@ basta con apuntar `base_url` a este servidor.
 Uso:
     python scripts/embedding_server.py precompute --texts textos.jsonl
     python scripts/embedding_server.py serve --port 8765
+    python scripts/embedding_server.py check --texts textos.jsonl   # ¿están todos en la caché?
+
+Con EMB_CACHE_ONLY=1, `serve` nunca carga el modelo: un texto que no esté en la caché devuelve
+un error 500. Así los routers pueden correr en nodos sin GPU después de `precompute`.
 """
 
 from __future__ import annotations
@@ -160,6 +164,11 @@ def serve(port: int, cache: EmbeddingCache, enc_factory) -> None:
         if state["enc"] is None:
             with load_lock:
                 if state["enc"] is None:
+                    if os.environ.get("EMB_CACHE_ONLY", "") not in ("", "0"):
+                        raise RuntimeError(
+                            "texto no encontrado en la caché y EMB_CACHE_ONLY=1: "
+                            "regenera los textos y repite `precompute`"
+                        )
                     print("Cargando el modelo (fallo de caché)...", flush=True)
                     state["enc"] = enc_factory()
         return state["enc"]
@@ -229,7 +238,7 @@ def serve(port: int, cache: EmbeddingCache, enc_factory) -> None:
 
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=("serve", "precompute"))
+    ap.add_argument("cmd", choices=("serve", "precompute", "check"))
     ap.add_argument("--port", type=int, default=int(os.environ.get("LLMRB_EMB_PORT", "8765")))
     ap.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     ap.add_argument("--device", help="mps | cuda | cpu (por defecto: mps si está disponible)")
@@ -239,11 +248,15 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--texts", type=Path, help="JSONL con {'text': ...} por línea (precompute)")
     a = ap.parse_args(argv)
     cache = EmbeddingCache(a.cache)
-    if a.cmd == "precompute":
+    if a.cmd in ("precompute", "check"):
         if not a.texts:
-            raise SystemExit("precompute requiere --texts")
+            raise SystemExit(f"{a.cmd} requiere --texts")
         # split("\n") y no splitlines(): algunos prompts contienen U+2028/U+2029 dentro del JSON
         texts = [json.loads(line)["text"] for line in a.texts.read_text().split("\n") if line.strip()]
+        if a.cmd == "check":
+            missing = sum(1 for t in dict.fromkeys(texts) if t and not cache.has(t))
+            print(f"{len(texts)} textos, {missing} sin embedding en {a.cache}", flush=True)
+            raise SystemExit(1 if missing else 0)
         precompute(texts, cache, Encoder(a.device, a.max_seq_length), a.batch_size, a.chunk)
     else:
         serve(a.port, cache, lambda: Encoder(a.device, a.max_seq_length))

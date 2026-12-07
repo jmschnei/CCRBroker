@@ -44,6 +44,7 @@ SEEDS = (42, 999, 2024, 2025, 3407)
 SPLIT = 0.7
 PORT = int(os.environ.get("LLMRB_EMB_PORT", "8765"))  # en Slurm: un puerto por trabajo
 EMB_URL = f"http://127.0.0.1:{PORT}/v1"
+EMB_CONTEXT = 25000  # recorte del cliente de upstream (config/embedding_config.yaml), tokens tiktoken
 EMB_MODEL = "gte_Qwen2-7B-instruct"
 PERF_CFG = "config/baseline_config.yaml"
 COST_CFG = "config/baseline_config_performance_cost.yaml"
@@ -105,7 +106,7 @@ def embedding_config() -> Path:
         f"  base_url: {EMB_URL}\n"
         "  api_key: local-key\n"
         "  timeout: 600\n"
-        "  max_context_length: 25000\n"
+        f"  max_context_length: {EMB_CONTEXT}\n"
         "cache:\n"
         "  enabled: false\n"
     )
@@ -390,6 +391,10 @@ def run_graphrouter(seed: int, emb: Path, scenarios=("PF", "BL", "CF")) -> None:
         ],
         work / "adaptor.log",
     )
+    # upstream sustituye en silencio los embeddings que fallan por vectores de ceros
+    bad = re.findall(r"Empty embedding|Error generating", (work / "adaptor.log").read_text(errors="replace"))
+    if bad:
+        raise RuntimeError(f"GraphRouter: {len(bad)} embeddings fallidos (ceros); ver {work / 'adaptor.log'}")
     base_cfg = (LLMRB / "baselines/GraphRouter/configs/config.yaml").read_text()
     import yaml  # disponible en nuestro entorno
 
@@ -536,22 +541,33 @@ def _dataset_avg(res: dict[str, Any]) -> float | None:
 
 
 TEXTS_CODE = """
-import json, sys
+import json, sys, yaml
 from baselines import BaselineDataLoader
+from generators.generator import EmbeddingGenerator
 texts = set()
 for cfg in ["config/baseline_config.yaml", "config/baseline_config_performance_cost.yaml"]:
     texts |= {r.prompt for r in BaselineDataLoader(cfg).load_all_records()}
+n = len(texts)
+# GraphRouter también embebe las descripciones de modelos y de tareas
+gr = yaml.safe_load(open("baselines/GraphRouter/configs/adaptor_config.yaml"))["graphrouter"]
+texts |= {d["feature"] for d in gr["llm_descriptions"].values()}
+texts |= {d["description"] for d in gr["task_descriptions"].values()}
+n_desc = len(texts) - n
+# El cliente de upstream recorta los textos largos (se queda con los últimos N tokens tiktoken)
+# antes de pedir el embedding: esas variantes también tienen que estar en la caché.
+gen = EmbeddingGenerator("%s", "http://127.0.0.1:1/v1", "x", max_context_length=%d)
+texts |= {gen._enforce_context_limit(t) for t in list(texts)}
 with open(sys.argv[1], "w") as f:
     for t in sorted(texts):
         f.write(json.dumps({"text": t}, ensure_ascii=False) + "\\n")
-print(len(texts), "prompts únicos")
+print(n, "prompts únicos +", n_desc, "descripciones de GraphRouter +", len(texts) - n - n_desc, "variantes recortadas")
 """
 
 
 def export_texts(dest: Path) -> None:
     """Lista de prompts únicos (ambos settings) que embeben los adaptadores: entrada de `precompute`."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    _run([PY, "-c", TEXTS_CODE, dest.resolve()], OUT / "export_texts.log")
+    _run([PY, "-c", TEXTS_CODE % (EMB_MODEL, EMB_CONTEXT), dest.resolve()], OUT / "export_texts.log")
     print(f"→ {dest}", flush=True)
 
 

@@ -1,8 +1,9 @@
 #!/bin/bash
 # Pasos que se ejecutan DENTRO del contenedor (los lanza job.sbatch vía srun + pyxis).
 #   inner.sh setup       CPU: uv, checkout upstream, datos, .venv, modelo de embeddings, textos
-#   inner.sh precompute  GPU: rellena la caché SQLite de embeddings gte-Qwen2-7B
-#   inner.sh routers     GPU: routers para una semilla (SEED o índice del array de Slurm)
+#   inner.sh precompute  GPU: regenera la lista de textos y rellena la caché SQLite de embeddings
+#   inner.sh routers     CPU: routers para una semilla (SEED o índice del array de Slurm); solo lee
+#                        la caché de embeddings, nunca carga el modelo
 set -euo pipefail
 source "$(dirname "$0")/config.sh"
 cd "$REPO_DIR"
@@ -62,6 +63,8 @@ precompute)
     nvidia-smi
     "$LLMRB_PY" -c "import torch; assert torch.cuda.is_available(), 'sin CUDA'; print(torch.__version__, torch.version.cuda, torch.cuda.get_device_name(0))"
     export EMB_CACHE="$EMB_CACHE_SRC"
+    # incluye las variantes recortadas que manda el cliente de upstream
+    "$LLMRB_PY" scripts/run_llmrouterbench_baselines.py texts
     "$LLMRB_PY" scripts/embedding_server.py precompute \
         --texts outputs/embeddings/texts.jsonl --batch-size "$EMB_BATCH" --max-seq-length "$EMB_MAX_SEQ"
     "$LLMRB_PY" - <<EOF
@@ -80,6 +83,9 @@ routers)
     trap 'rm -f "$LOCAL"' EXIT
     # el modelo ya está descargado (paso setup): sin descargas en paralelo sobre la caché compartida de HF
     export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+    # sin GPU: el servidor solo sirve la caché. Si falta algún texto, parar ya (repetir `precompute`)
+    export EMB_CACHE_ONLY=1
+    "$LLMRB_PY" scripts/embedding_server.py check --texts outputs/embeddings/texts.jsonl
     "$LLMRB_PY" scripts/run_llmrouterbench_baselines.py run --routers "$ROUTERS" --seeds "$SEED"
     ;;
 
