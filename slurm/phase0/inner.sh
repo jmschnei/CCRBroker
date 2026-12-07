@@ -13,7 +13,13 @@ echo "[$(date -Is)] $(hostname) paso=$1 job=${SLURM_JOB_ID:-?} model=${MODEL:-}"
 
 case "$1" in
 setup)
-    command -v uv >/dev/null || { echo "falta uv: ejecuta antes ./slurm/llmrb/submit.sh setup" >&2; exit 1; }
+    # uv en netscratch (igual que slurm/llmrb/inner.sh setup)
+    if ! command -v uv >/dev/null; then
+        mkdir -p "$TOOLS_BIN"
+        curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$TOOLS_BIN" sh
+    fi
+    echo "uv: $(command -v uv)  TOOLS_BIN=$TOOLS_BIN"
+    uv --version
     [ -x "$PY" ] || uv venv --python 3.12 "$VENV"
     # el proyecto + vLLM (trae su propio torch con CUDA)
     uv pip install --python "$PY" -e ".[vllm]"
