@@ -7,7 +7,8 @@
 #
 # Variables: MODELS=small|large|all|"org/a org/b"  (small = los 7 modelos con tp=1; por defecto)
 #            PARTITION_MEASURE=H100  (una sola partición: tok/s de GPUs distintas no son comparables)
-#            GPU_USD_H=1.8  GPU_PRICE_SOURCE="..."  (precio por GPU-hora: solo escala los USD/Mtok)
+#            GPU_USD_H=3.49  GPU_PRICE_SOURCE="..."  (precio por GPU-hora: solo escala los USD/Mtok;
+#            `collect` recalcula los precios con estos valores sin volver a medir)
 #            HF_TOKEN  (necesario para los modelos con acceso restringido: Llama y Gemma)
 set -euo pipefail
 export REPO_DIR="${REPO_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
@@ -15,8 +16,9 @@ source "$REPO_DIR/slurm/llmrb/config.sh"
 cd "$REPO_DIR"
 mkdir -p outputs/slurm outputs/phase0/throughput
 export MODELS="${MODELS:-small}"
-export GPU_USD_H="${GPU_USD_H:-1.8}"
-export GPU_PRICE_SOURCE="${GPU_PRICE_SOURCE:-supuesto de configs/pool_openweights.yaml (A100-80G, 2026-10); sustituir}"
+# H100 SXM 80GB bajo demanda, 1 GPU (consultado el 2026-12-07; la página no lleva fecha)
+export GPU_USD_H="${GPU_USD_H:-3.49}"
+export GPU_PRICE_SOURCE="${GPU_PRICE_SOURCE:-https://jarvislabs.ai/pricing (H100 SXM 80GB on-demand, consultado 2026-12-07)}"
 PARTITION_MEASURE="${PARTITION_MEASURE:-H100}"
 
 # lista de modelos y su TP, leída del pool (sin dependencias: solo python3 del sistema + yaml simple)
@@ -61,10 +63,30 @@ collect)
     # solo mediciones del método v2 (las anteriores dividían entrada y salida por el mismo tiempo)
     cat outputs/phase0/throughput/*.jsonl | grep '"method": "v2' >outputs/phase0/throughput.jsonl
     python3 - <<'EOF'
-import json
-print(f"{'modelo':42} {'GPU':30} {'conc':>5} {'prefill tok/s':>14} {'decode tok/s':>13} {'USD/Mtok in':>12} {'out':>7}")
+import json, os
+# precios recalculados con GPU_USD_H / GPU_PRICE_SOURCE (misma fórmula que routedata/pricing.py)
+usd_h, source = float(os.environ["GPU_USD_H"]), os.environ["GPU_PRICE_SOURCE"]
+def prices(lv, n_gpus, util):
+    usd_s = usd_h * n_gpus / 3600.0 / util
+    i, o = usd_s / lv["prefill_tokens_per_second"] * 1e6, usd_s / lv["decode_tokens_per_second"] * 1e6
+    return {"usd_per_million_input_tokens": i, "usd_per_million_output_tokens": o,
+            "scenarios_minus_50_percent": {"input": i * 0.5, "output": o * 0.5},
+            "scenarios_plus_50_percent": {"input": i * 1.5, "output": o * 1.5}}
+records = []
 for line in open("outputs/phase0/throughput.jsonl"):
     r = json.loads(line)
+    util = r["gpu_cost"]["utilization"]
+    for lv in r["benchmark"]["levels"]:
+        lv["prices"] = prices(lv, r["gpu_count"], util)
+    r["gpu_cost"] = {"usd_per_gpu_hour": usd_h, "source": source, "utilization": util,
+                     **r["benchmark"]["levels"][-1]["prices"]}
+    records.append(r)
+with open("outputs/phase0/throughput.jsonl", "w") as f:
+    for r in records:
+        f.write(json.dumps(r, ensure_ascii=False) + "\n")
+print(f"precio: {usd_h} USD/GPU-h ({source}); utilización {util}")
+print(f"{'modelo':42} {'GPU':30} {'conc':>5} {'prefill tok/s':>14} {'decode tok/s':>13} {'USD/Mtok in':>12} {'out':>7}")
+for r in records:
     gpu = f"{r['gpu_count']}x{r['hardware'][0]}"
     for lv in r["benchmark"]["levels"]:
         p = lv["prices"]
@@ -77,7 +99,7 @@ list)
     model_list
     ;;
 *)
-    sed -n '2,11p' "$0"
+    sed -n '2,12p' "$0"
     exit 2
     ;;
 esac
