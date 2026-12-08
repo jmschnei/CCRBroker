@@ -1,7 +1,7 @@
 # Estado del Proyecto: Routedata
 
 **Fecha de verificación:** 2026-12-08
-**Estado:** ✅ Ingestión validada, evaluación local de Fase 1 ejecutada y 5 routers publicados de LLMRouterBench reproducidos con 5 semillas (cluster Pegasus). ✅ Fase 0 medida para los 7 modelos de 1 GPU. ✅ RouterArena `sub_10` con el evaluador oficial para los 7 modelos de 1 GPU como routers de un solo modelo. Pendientes: comparación routers/baselines en el mismo escenario y los 2 modelos grandes de la Fase 0.
+**Estado:** ✅ Ingestión validada, evaluación local de Fase 1 ejecutada y 5 routers publicados de LLMRouterBench reproducidos con 5 semillas (cluster Pegasus). ✅ Fase 0 medida para los 7 modelos de 1 GPU. ✅ RouterArena `sub_10` con el evaluador oficial para los 7 modelos de 1 GPU como routers de un solo modelo. ✅ Routers comparados con puntos de referencia en su mismo escenario. Pendientes: los 2 modelos grandes en la Fase 0 y en RouterArena.
 
 ## Resumen
 
@@ -37,7 +37,34 @@
 - Cuatro routers quedan dentro de una desviación del paper; GraphRouter queda dentro de su propia dispersión, la mayor de los cinco (sin embeddings a cero: lo comprueba el orquestador). Se reproduce el orden y que los routers quedan próximos entre sí.
 - Cambios a upstream: el parche de `text_dim` en el entrenamiento MF de RouteLLM (bug de upstream) y el servidor de embeddings local en lugar de su API.
 - Ejecución: `slurm/llmrb/` y `docs/slurm_llmrouterbench.md`. Los embeddings se calculan en GPU en `precompute`; los routers corren en CPU leyendo solo la caché. Los resultados están en el cluster (`outputs/llmrouterbench_repro/`, fuera de git).
-- Pendiente: compararlos con puntos de referencia en su mismo escenario, split y métrica (aleatorio, mejor modelo único elegido en train, mejor modelo por dataset y oráculo por consulta): `python scripts/run_llmrouterbench_baselines.py compare`, o `./slurm/llmrb/submit.sh compare` en el cluster. Las baselines locales de arriba usan los mismos 20 modelos y 15 datasets que Avengers y EmbedLLM, pero con su propio split.
+
+### Comparación con puntos de referencia
+
+Mismo escenario, split 70/30 y métrica que cada router; media ± desviación sobre las 5 semillas (`./slurm/llmrb/submit.sh compare`, 2026-12-08). El mejor modelo único y el mejor modelo por dataset se eligen en train; el oráculo elige por consulta el mejor modelo en test. «Hueco cerrado» = (router − mejor único) / (oráculo − mejor único).
+
+| Rendimiento (20 modelos, 15 datasets) | Exactitud | vs mejor único | Hueco cerrado |
+|---|---|---|---|
+| Aleatorio | 48,23 ± 0,67 | | |
+| Mejor modelo único (Qwen3-8B) | 68,01 ± 1,19 | | |
+| Mejor modelo por dataset | 71,82 ± 0,65 | | |
+| Avengers | 72,32 ± 0,93 | +4,31 | 18,2 % |
+| EmbedLLM | 71,77 ± 1,07 | +3,76 | 15,8 % |
+| Oráculo | 91,65 ± 0,94 | | |
+
+| Rendimiento-coste (13 modelos, 10 datasets) | Exactitud | vs mejor único | Hueco cerrado |
+|---|---|---|---|
+| Aleatorio | 53,59 ± 0,99 | | |
+| Mejor modelo único (gpt-5) | 65,95 ± 0,95 | | |
+| Mejor modelo por dataset | 68,69 ± 1,37 | | |
+| GraphRouter | 66,36 ± 2,58 | +0,42 | 2,0 % |
+| Avengers-Pro | 68,43 ± 1,42 | +2,48 | 12,7 % |
+| RouteLLM | 68,32 ± 0,70 | +2,37 | 12,1 % |
+| Oráculo | 85,56 ± 1,21 | | |
+
+- Todos los routers superan al mejor modelo único, pero cierran como mucho el 18 % del hueco hasta el oráculo.
+- Ningún router supera de forma clara al mejor modelo por dataset, una tabla fija de un modelo por dataset: las diferencias están dentro de una desviación. En estos benchmarks, casi todo lo que ganan los routers se explica por reconocer el dataset de la consulta.
+- GraphRouter no mejora al mejor modelo único (+0,42 con desviación 2,58).
+- Las baselines locales de arriba usan los mismos 20 modelos y 15 datasets que Avengers y EmbedLLM, pero con su propio split; las cifras de esta tabla son las comparables.
 
 ## Fase 1 · RouterArena `sub_10` (evaluador oficial)
 
@@ -142,7 +169,7 @@ Agentes disponibles: `random`, `cost`, `quality`, `latency`, `hybrid` y `heurist
 ### Próximos
 - [ ] Integrar R2-Bench en un flujo separado o por lotes, preservando IDs, scores ausentes y su procedencia.
 - [x] Reproducir al menos cinco métodos publicados del benchmark con sus implementaciones/configuraciones (2026-12-07).
-- [ ] Comparar los routers reproducidos con las baselines locales en el mismo escenario.
+- [x] Comparar los routers reproducidos con puntos de referencia en el mismo escenario (2026-12-08).
 - [ ] Medir en Fase 0 los dos modelos multi-GPU (Llama-3.1-70B, Qwen3-235B-A22B).
 - [x] Generar resultados para los candidatos y evaluar calidad en RouterArena `sub_10` sin entrenar ni ajustar con su contenido (7 modelos de 1 GPU, 2026-12-08).
 - [ ] RouterArena `sub_10` para Llama-3.1-70B y Qwen3-235B-A22B, y evaluar routers (no solo modelos únicos).
