@@ -6,7 +6,7 @@
 #   ./slurm/arena/submit.sh candidates   # CPU: evaluador oficial, cada modelo como router de un solo modelo
 #
 # Variables: MODELS=small|large|all|"org/a org/b"  (como slurm/phase0; por defecto small)
-#            DEPENDENCY=afterok:<jobid>   PARTITION_GPU (por defecto la lista de config.sh)
+#            DEPENDENCY=afterok:<jobid>   PARTITION_VLLM (por defecto la lista de config.sh, sin Blackwell)
 #            candidates: ARENA_MEM (64G), ROUTERARENA_EVAL_WORKERS (8)
 # Requiere el entorno de vLLM y los modelos de la Fase 0 (./slurm/phase0/submit.sh setup).
 set -euo pipefail
@@ -28,7 +28,7 @@ setup)
 generate)
     models | while read -r name tp; do
         sbatch --parsable --export=ALL,MODEL="$name" --job-name="arena-${name##*/}" \
-            --partition="$PARTITION_GPU" --gpus="$tp" --nodes=1 --ntasks=1 \
+            --partition="$PARTITION_VLLM" --gpus="$tp" --nodes=1 --ntasks=1 \
             --cpus-per-task=$((8 * tp)) --mem=$((64 * tp))G --time=06:00:00 ${dep[@]+"${dep[@]}"} \
             slurm/arena/job.sbatch generate
     done
