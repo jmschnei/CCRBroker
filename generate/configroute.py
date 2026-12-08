@@ -92,11 +92,14 @@ def run(
     batch: int = 64,
     seed: int = 0,
     log=print,
+    write_tables: bool = True,
 ):
-    """backend_factory(model, revision) -> Backend. Reanuda saltando (query, config, run) ya hechos."""
+    """backend_factory(model, revision) -> Backend. Reanuda saltando (query, config, run) ya hechos.
+    write_tables=False: las tablas queries/configs ya están en out_dir (trabajos paralelos por modelo)."""
     os.makedirs(out_dir, exist_ok=True)
-    save_table(queries, os.path.join(out_dir, "queries"))
-    save_table(configs, os.path.join(out_dir, "configs"))
+    if write_tables:
+        save_table(queries, os.path.join(out_dir, "queries"))
+        save_table(configs, os.path.join(out_dir, "configs"))
     done = _done_keys(out_dir)
     for model, cfgs in configs.groupby("model", sort=False):
         todo_any = any((q, c, run_id) not in done for c in cfgs["config_id"] for q in queries["query_id"])
@@ -123,11 +126,9 @@ def run(
                             else dict(r.get("meta") or {})
                         )
                         meta.update(query_id=r["query_id"], answer=r.get("answer", ""))
-                        mt = (
-                            (b if b else eff.answer_reserve)
-                            if not eff.enable_thinking
-                            else eff.answer_reserve
-                        )
+                        # el presupuesto va en el prompt; no se corta en él para poder medir
+                        # el cumplimiento (con thinking, run_with_effort fija sus propios topes)
+                        mt = eff.answer_reserve
                         reqs.append(GenRequest(messages=msgs, max_tokens=mt, seed=seed, meta=meta))
                     _t0 = time.time()
                     res = run_with_effort(backend, reqs, eff)

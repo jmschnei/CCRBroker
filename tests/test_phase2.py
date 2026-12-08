@@ -165,6 +165,58 @@ def test_pilot_judge_audit():
         assert "GPU-horas" in P2.render_report_md(rep, g)
 
 
+def test_prepare_then_parallel_pilot_per_model():
+    """`prepare` fija consultas y rejilla completa; cada `pilot --models m` solo escribe su shard."""
+    import yaml
+
+    from generate import run_phase2 as RP
+    from routedata.schema import load_table, save_table
+
+    mmlu = pd.DataFrame(
+        {
+            "question": [f"q{i}?" for i in range(12)],
+            "options": [["a", "b"]] * 12,
+            "answer": ["B"] * 12,
+            "category": ["x"] * 12,
+        }
+    )
+    arena = pd.DataFrame({"turns": [[{"content": f"write {i}"}] for i in range(4)], "cluster": ["c"] * 4})
+    q = pd.concat(
+        [
+            BQ.normalize(mmlu, "mmlu_pro", BQ.SOURCES["mmlu_pro"]),
+            BQ.normalize(arena, "arena_hard", BQ.SOURCES["arena_hard"]),
+        ],
+        ignore_index=True,
+    )
+    assert validate(q, "queries") == [] and json.loads(q.meta.iloc[-1])["task_type"] == "open"
+    with tempfile.TemporaryDirectory() as d:
+        pool = {
+            "gpu": {"type": "H100", "usd_per_hour": 3.49, "price_date": "x"},
+            "models": {
+                "a": {"revision": "r", "thinking": True},
+                "b": {"revision": "r", "thinking": False},
+            },
+        }
+        cfg = {"n_pilot": 10, "efforts": ["nothink", "think_low"], "budgets_tokens": [100, None], "seed": 0}
+        for name, obj in (("pool.yaml", pool), ("cfg.yaml", cfg)):
+            yaml.safe_dump(obj, open(os.path.join(d, name), "w"))
+        save_table(q, os.path.join(d, "src", "queries"))
+        out = os.path.join(d, "run")
+        common = ["--pool", f"{d}/pool.yaml", "--cfg", f"{d}/cfg.yaml", "--queries", f"{d}/src", "--out", out]
+        RP.main(["prepare", *common])
+        full = load_table(os.path.join(out, "configs"))
+        assert sorted(full.groupby("model").size().to_dict().items()) == [("a", 3), ("b", 2)]
+        for m in ("b", "a"):
+            RP.main(["pilot", *common, "--backend", "mock", "--models", m])
+        assert len(load_table(os.path.join(out, "configs"))) == len(full)  # no se sobrescribe
+        r = CR.load_responses(out)
+        assert len(r) == 10 * len(full) and r.query_id.nunique() == 10
+        assert sorted(f for f in os.listdir(out) if f.startswith("responses_")) == [
+            "responses_a.jsonl",
+            "responses_b.jsonl",
+        ]
+
+
 if __name__ == "__main__":
     for t in (
         test_build_queries,

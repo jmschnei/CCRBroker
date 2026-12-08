@@ -2,18 +2,39 @@
 
 Todo el código se ha probado solo con datos sintéticos y un simulador. Los pasos que tocan Hugging Face, vLLM y GPU son **nuevos y sin ejecutar en datos reales**: espera tener que ajustar columnas, parámetros de vLLM o plantillas de chat.
 
+## En el cluster (Slurm)
+
+Preparado el 2026-12-08 sobre lo ya montado para la Fase 0 (`.venv-vllm`, pesos de los 9 modelos descargados). Antes de nada, acepta las condiciones de GPQA (https://huggingface.co/datasets/Idavidrein/gpqa) con la cuenta de Hugging Face cuyo token usa el cluster.
+
+    git pull
+    Q=$(./slurm/phase2/submit.sh queries); echo "queries=$Q"
+    G=$(DEPENDENCY=afterok:$Q ./slurm/phase2/submit.sh generate | paste -sd: -); echo "generate=$G"
+    DEPENDENCY=afterok:$G ./slurm/phase2/submit.sh report
+
+- `queries` (CPU): descarga MMLU-Pro, MATH-500, GPQA-Diamond, HumanEval y Arena-Hard v0.1 (revisiones fijadas salvo GPQA), toma 1 000 consultas según `sources_quota` y escribe en `data/pilot` las consultas y la rejilla completa.
+- `generate` (GPU): un trabajo por modelo con todas sus configuraciones; cada uno escribe su propio `responses_<modelo>.jsonl`. Es reanudable: relanzar un modelo continúa donde se quedó.
+- `report` (CPU): `data/pilot/REPORT.md`. Las 300 consultas abiertas (Arena-Hard) quedan sin etiqueta hasta pasar por el juez, así que la puerta de etiquetado completo fallará hasta entonces.
+- Rejilla del piloto (`configs/configroute_pilot.yaml`): los 9 modelos; `nothink` con presupuestos de 100, 500 y sin límite; y en los 4 modelos con razonamiento, además `think_low` (512), `think_mid` (2048) y `think_high` (8192). En total 39 configuraciones y ≈ 39 000 respuestas.
+- Pendiente antes del paso 3 (juez): los jueces se cargan todos a la vez en un mismo proceso, lo que no cabe en GPU (32B + 24B + 70B), y Mistral-Small-3.2 solo publica su tokenizador en formato Mistral. Hay que repartirlos en un trabajo por juez antes de usarlos.
+
+Cambios respecto a la versión anterior de este runbook:
+- El presupuesto de longitud («use at most k tokens») va solo en el prompt; la generación ya no se corta en k tokens, para que el cumplimiento se mida y no se imponga.
+- Budget forcing corregido: si el modelo termina de razonar dentro del presupuesto, se guarda su respuesta (antes se guardaba solo el razonamiento). Si se corta, se continúa el mismo turno del asistente. La respuesta guardada es lo que sigue a `</think>`.
+- DeepSeek-R1-0528-Qwen3-8B y GLM-Z1-9B razonan siempre: sus plantillas ignoran `enable_thinking`. Para `nothink` se fuerza un bloque de razonamiento vacío (`always_thinks` en el pool).
+
 ## Paso 0 · Comprobaciones previas (≈ 1 h)
 1. `python tests/test_synthetic.py && python tests/test_phase2.py` (deben pasar 7 + 5 pruebas).
-2. En `configs/pool_openweights.yaml`: sustituye cada `PIN_ME` por el commit HF exacto; ajusta `tp` (GPUs por modelo), `gpu.usd_per_hour` y elige 4 modelos para el piloto (1 pequeño, 2 medianos —uno con thinking—, 1 grande si cabe).
+2. En `configs/pool_openweights.yaml`: revisiones ya fijadas, `tp` y `gpu.usd_per_hour` (3,49, H100) ya ajustados; los modelos del piloto se eligen en `models` de `configs/configroute_pilot.yaml` (por defecto, los 9).
 3. `python -m generate.build_queries inspect mmlu_pro` (y `math500`, `gpqa_diamond`, `humaneval`): compara columnas con `SOURCES` en `generate/build_queries.py` y corrige. GPQA requiere aceptar condiciones en HF; verifica licencias.
 4. Comprueba que el chat template de tus modelos admite `enable_thinking` (familia Qwen3) o define cómo activar/desactivar el razonamiento en los demás. Los modelos sin modo thinking solo reciben `nothink`.
 
 ## Paso 1 · Consultas del piloto
-    python -m generate.run_phase2 build-queries --cfg configs/configroute_pilot.yaml --out data/queries --open-ended abiertas.jsonl
-`abiertas.jsonl` (OpenHermes/ArenaHard u otras con licencia verificada) debe seguir el esquema `queries` (`routedata/schema.py`; `meta.task_type = "open"`, `answer` = referencia).
+    python -m generate.run_phase2 build-queries --cfg configs/configroute_pilot.yaml --out data/queries
+    python -m generate.run_phase2 prepare --pool configs/pool_openweights.yaml --cfg configs/configroute_pilot.yaml --queries data/queries --out data/pilot
+Las consultas abiertas vienen de Arena-Hard v0.1 (`arena_hard` en `sources_quota`). Con `--open-ended abiertas.jsonl` se pueden añadir otras; deben seguir el esquema `queries` (`routedata/schema.py`; `meta.task_type = "open"`, `answer` = referencia).
 
 ## Paso 2 · Piloto (≈ 1 000 consultas)
-    python -m generate.run_phase2 pilot --pool configs/pool_openweights.yaml --cfg configs/configroute_pilot.yaml --queries data/queries --out data/pilot
+    python -m generate.run_phase2 pilot --pool configs/pool_openweights.yaml --cfg configs/configroute_pilot.yaml --queries data/queries --out data/pilot [--models <modelo>]
 Es reanudable: si se corta, repite el mismo comando. Qué vigilar en el log: truncados masivos (sube `max_model_len` o presupuesto), respuestas sin «Final answer:» (el verificador las puntúa 0: revisa la plantilla de prompt antes de culpar al modelo).
 
 ## Paso 3 · Etiquetas del juez y auditoría humana

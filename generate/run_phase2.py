@@ -1,7 +1,10 @@
 """CLI de la Fase 2.  Uso (desde la raíz del kit):
 
 python -m generate.run_phase2 build-queries --cfg configs/configroute_pilot.yaml --out data/queries [--open-ended abiertas.jsonl]
+python -m generate.run_phase2 prepare --pool configs/pool_openweights.yaml --cfg configs/configroute_pilot.yaml --queries data/queries --out data/pilot
 python -m generate.run_phase2 pilot   --pool configs/pool_openweights.yaml --cfg configs/configroute_pilot.yaml --queries data/queries --out data/pilot [--backend vllm|mock] [--models m1,m2]
+  (`prepare` fija en --out las consultas y la rejilla completa; después, un `pilot --models <m>` por
+   modelo puede correr en paralelo, cada uno en su propio shard)
 python -m generate.run_phase2 judge   --run-dir data/pilot --pool configs/pool_openweights.yaml [--backend vllm|mock]
 python -m generate.run_phase2 audit-export --run-dir data/pilot --n 150
 python -m generate.run_phase2 audit-import --run-dir data/pilot --sheet data/pilot/audit/audit_sheet_filled.csv
@@ -42,13 +45,46 @@ def _factory(kind, pool):
         return lambda m, rev: MockBackend(m, skill=sk[m])
     from .backends import VLLMBackend
 
-    return lambda m, rev: VLLMBackend(m, rev, tensor_parallel_size=pool["models"][m].get("tp", 1))
+    return lambda m, rev: VLLMBackend(
+        m,
+        rev,
+        tensor_parallel_size=pool["models"][m].get("tp", 1),
+        always_thinks=bool(pool["models"][m].get("always_thinks", False)),
+    )
+
+
+def _pilot_tables(a, cfg, pool):
+    """(queries, configs) del piloto: muestra de n_pilot consultas y la rejilla de cfg['models']
+    (por defecto, todo el pool)."""
+    q = load_table(a.queries + "/queries" if os.path.isdir(a.queries) else a.queries)
+    q = q.sample(n=min(cfg["n_pilot"], len(q)), random_state=cfg.get("seed", 0))
+    names = cfg.get("models") or list(pool["models"])
+    unknown = [m for m in names if m not in pool["models"]]
+    if unknown:
+        raise SystemExit(f"modelos fuera del pool: {unknown}")
+    models = {
+        m: dict(
+            revision=pool["models"][m]["revision"],
+            price_in=0.0,
+            price_out=0.0,
+            thinking=pool["models"][m]["thinking"],
+        )
+        for m in names
+    }
+    cfgs = CR.build_config_grid(
+        models,
+        budgets=tuple(cfg["budgets_tokens"]),
+        efforts=tuple(cfg["efforts"]),
+        hardware=pool["gpu"]["type"],
+        price_date=pool["gpu"]["price_date"],
+    )
+    return q, cfgs
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("build-queries", "pilot", "judge", "audit-export", "audit-import", "report"):
+    for name in ("build-queries", "prepare", "pilot", "judge", "audit-export", "audit-import", "report"):
         p = sub.add_parser(name)
         for a in (
             "--cfg",
@@ -74,30 +110,38 @@ def main(argv=None):
         q = BQ.drop_duplicates_across(CR.sample_queries(src, cfg["sources_quota"], seed=cfg.get("seed", 0)))
         print(save_table(q, os.path.join(a.out, "queries")), len(q))
 
+    elif a.cmd == "prepare":
+        pool = _pool(a.pool)
+        q, cfgs = _pilot_tables(a, cfg, pool)
+        print(save_table(q, os.path.join(a.out, "queries")), len(q), "consultas")
+        print(save_table(cfgs, os.path.join(a.out, "configs")), len(cfgs), "configuraciones")
+        print(cfgs.groupby("model").size().to_string())
+
     elif a.cmd == "pilot":
         pool = _pool(a.pool)
-        q = load_table(a.queries + "/queries" if os.path.isdir(a.queries) else a.queries)
-        q = q.sample(n=min(cfg["n_pilot"], len(q)), random_state=cfg.get("seed", 0))
-        models = {
-            m: dict(revision=s["revision"], price_in=0.0, price_out=0.0, thinking=s["thinking"])
-            for m, s in pool["models"].items()
-            if not a.models or m in a.models.split(",")
-        }
-        cfgs = CR.build_config_grid(
-            models,
-            budgets=tuple(cfg["budgets_tokens"]),
-            efforts=tuple(cfg["efforts"]),
-            hardware=pool["gpu"]["type"],
-            price_date=pool["gpu"]["price_date"],
+        prepared = all(
+            any(os.path.exists(os.path.join(a.out, t + ext)) for ext in (".parquet", ".jsonl"))
+            for t in ("queries", "configs")
         )
+        if prepared:
+            q, cfgs = load_table(os.path.join(a.out, "queries")), load_table(os.path.join(a.out, "configs"))
+        else:
+            q, cfgs = _pilot_tables(a, cfg, pool)
+        if a.models:
+            wanted = a.models.split(",")
+            missing = [m for m in wanted if m not in set(cfgs["model"])]
+            if missing:
+                raise SystemExit(f"sin configuraciones para {missing} en {a.out}")
+            cfgs = cfgs[cfgs["model"].isin(wanted)]
         CR.run(
             q,
             cfgs,
             _factory(a.backend or "vllm", pool),
             a.out,
             run_id="pilot",
-            batch=64,
+            batch=int(cfg.get("batch", 64)),
             seed=cfg.get("seed", 0),
+            write_tables=not prepared,
         )
         print("piloto completado en", a.out, "(precios en 0: derívalos con `report` tras medir tok/s)")
 
