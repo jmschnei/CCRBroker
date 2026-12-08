@@ -1,7 +1,7 @@
 # Estado del Proyecto: Routedata
 
 **Fecha de verificación:** 2026-12-08
-**Estado:** ✅ Ingestión validada, evaluación local de Fase 1 ejecutada y 5 routers publicados de LLMRouterBench reproducidos con 5 semillas (cluster Pegasus). ✅ Fase 0 medida para los 7 modelos de 1 GPU. ✅ RouterArena `sub_10` con el evaluador oficial para los 7 modelos de 1 GPU como routers de un solo modelo. ✅ Routers comparados con puntos de referencia en su mismo escenario. Pendientes: los 2 modelos grandes en la Fase 0 y en RouterArena.
+**Estado:** ✅ Ingestión validada, evaluación local de Fase 1 ejecutada y 5 routers publicados de LLMRouterBench reproducidos con 5 semillas (cluster Pegasus). ✅ Fase 0 medida para los 9 modelos del pool. ✅ RouterArena `sub_10` con el evaluador oficial para los 7 modelos de 1 GPU como routers de un solo modelo. ✅ Routers comparados con puntos de referencia en su mismo escenario. Pendiente: los 2 modelos grandes en RouterArena.
 
 ## Resumen
 
@@ -91,21 +91,24 @@ Cada modelo de 1 GPU del pool, evaluado como router que siempre lo elige. Evalua
 - ✅ SHA de commit fijados para los 9 modelos del pool y los 3 jueces; verificados contra la API de Hugging Face el 2026-11-13 (`revision_checked_at`).
 - ✅ `python tests/test_synthetic.py`: 7 pruebas pasan; última suite completa (2026-11-13): 53 pasan.
 - ✅ Añadido `scripts/benchmark_vllm.py` y el target `make phase0-measure` para medir throughput agregado, derivar precios y guardar resultados en JSONL.
-- ✅ Throughput medido el 2026-12-07 en el cluster (1× H100 80GB HBM3, vLLM 0.18.1) para los 7 modelos de 1 GPU, con `scripts/benchmark_vllm.py` (método v2): prefill (`max_tokens=1`) y decode (256 tokens fijos, `ignore_eos`) por separado, 512 tokens de entrada, sin caché de prefijos, con 8, 64 y 256 peticiones simultáneas. Ejecución: `slurm/phase0/`.
+- ✅ Throughput medido el 2026-12-07 en el cluster (1× H100 80GB HBM3, vLLM 0.18.1) para los 7 modelos de 1 GPU, y el 2026-12-08 para Llama-3.1-70B (4× H100, TP=4) y Qwen3-235B-A22B (8× H100, TP=8), con `scripts/benchmark_vllm.py` (método v2): prefill (`max_tokens=1`) y decode (256 tokens fijos, `ignore_eos`) por separado, 512 tokens de entrada, sin caché de prefijos, con 8, 64 y 256 peticiones simultáneas. Ejecución: `slurm/phase0/`.
 - Precio de referencia: 3,49 USD/GPU-hora, H100 SXM 80GB bajo demanda en https://jarvislabs.ai/pricing (consultado el 2026-12-07; la página no lleva fecha), con utilización 0,6. Los precios se recalculan sin volver a medir (`./slurm/phase0/submit.sh collect`).
 
-| Modelo | Decode tok/s (256 / 64) | USD/Mtok entrada (256) | USD/Mtok salida (256 / 64) |
+| Modelo (GPUs H100) | Decode tok/s (256 / 64) | USD/Mtok entrada (256) | USD/Mtok salida (256 / 64) |
 |---|---:|---:|---:|
 | Qwen/Qwen3-0.6B | 28 836 / 18 478 | 0,004 | 0,056 / 0,087 |
 | Qwen/Qwen2.5-Coder-7B-Instruct | 22 220 / 8 691 | 0,034 | 0,073 / 0,186 |
 | zai-org/GLM-Z1-9B-0414 | 19 558 / 7 441 | 0,043 | 0,083 / 0,217 |
 | meta-llama/Llama-3.1-8B-Instruct | 15 347 / 7 232 | 0,037 | 0,105 / 0,223 |
-| deepseek-ai/DeepSeek-R1-0528-Qwen3-8B | 14 751 / 6 939 | 0,037 | 0,110 / 0,233 |
+| deepseek-ai/DeepSeek-R1-0528-Qwen3-8B | 14 751 / 6 939 | 0,036 | 0,110 / 0,233 |
 | Qwen/Qwen3-8B | 14 688 / 6 939 | 0,037 | 0,110 / 0,233 |
 | google/gemma-2-9b-it | 6 091 / 4 697 | 0,044 | 0,265 / 0,344 |
+| meta-llama/Llama-3.1-70B-Instruct (4) | 8 604 / 3 380 | 0,429 | 0,751 / 1,912 |
+| Qwen/Qwen3-235B-A22B-Instruct-2507 (8) | 8 196 / 3 102 | 0,408 | 1,577 / 4,167 |
 
-- Lectura: las cifras con 256 peticiones son el mejor caso (salidas cortas); para presupuestar la Fase 2 es más prudente la columna de 64, porque los modelos de razonamiento generarán miles de tokens. Gemma-2 tiene el decode más lento; la hipótesis, sin verificar, es su mayor caché de atención por token.
-- ⏸️ Gate pendiente solo para Llama-3.1-70B (TP=4) y Qwen3-235B-A22B (TP=8): `MODELS=large ./slurm/phase0/submit.sh setup` y `measure`. Los resultados por modelo están en el cluster (`outputs/phase0/`, fuera de git).
+- Lectura: las cifras con 256 peticiones son el mejor caso (salidas cortas); para presupuestar la Fase 2 es más prudente la columna de 64, porque los modelos de razonamiento generarán miles de tokens. Gemma-2 tiene el decode más lento de los modelos de 1 GPU; la hipótesis, sin verificar, es su mayor caché de atención por token.
+- Los modelos grandes cuestan unas 7–15 veces más por token de salida que los de 8B. Qwen3-235B-A22B solo activa 22B parámetros, pero ocupa 8 GPUs por memoria, así que su salida cuesta el doble que la de Llama-3.1-70B (4 GPUs).
+- Los resultados por modelo están en el cluster (`outputs/phase0/`, fuera de git).
 
 ## Dataset unificado
 
@@ -170,7 +173,7 @@ Agentes disponibles: `random`, `cost`, `quality`, `latency`, `hybrid` y `heurist
 - [ ] Integrar R2-Bench en un flujo separado o por lotes, preservando IDs, scores ausentes y su procedencia.
 - [x] Reproducir al menos cinco métodos publicados del benchmark con sus implementaciones/configuraciones (2026-12-07).
 - [x] Comparar los routers reproducidos con puntos de referencia en el mismo escenario (2026-12-08).
-- [ ] Medir en Fase 0 los dos modelos multi-GPU (Llama-3.1-70B, Qwen3-235B-A22B).
+- [x] Medir en Fase 0 los dos modelos multi-GPU (Llama-3.1-70B, Qwen3-235B-A22B) (2026-12-08).
 - [x] Generar resultados para los candidatos y evaluar calidad en RouterArena `sub_10` sin entrenar ni ajustar con su contenido (7 modelos de 1 GPU, 2026-12-08).
 - [ ] RouterArena `sub_10` para Llama-3.1-70B y Qwen3-235B-A22B, y evaluar routers (no solo modelos únicos).
 - [ ] Validar agentes con datos reales y documentar métricas.
