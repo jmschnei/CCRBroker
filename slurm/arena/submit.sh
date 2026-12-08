@@ -7,6 +7,7 @@
 #
 # Variables: MODELS=small|large|all|"org/a org/b"  (como slurm/phase0; por defecto small)
 #            DEPENDENCY=afterok:<jobid>   PARTITION_GPU (por defecto la lista de config.sh)
+#            candidates: ARENA_MEM (64G), ROUTERARENA_EVAL_WORKERS (8)
 # Requiere el entorno de vLLM y los modelos de la Fase 0 (./slurm/phase0/submit.sh setup).
 set -euo pipefail
 export REPO_DIR="${REPO_DIR:-$(cd "$(dirname "$0")/../.." && pwd)}"
@@ -34,12 +35,13 @@ generate)
     ;;
 candidates)
     export ARENA_MODELS="$(models | awk '{print $1}' | paste -sd, -)"
+    # ROUTERARENA_EVAL_WORKERS hilos del evaluador (por defecto 8), ~2 GB de pico cada uno
     sbatch --parsable --export=ALL --job-name=arena-candidates --partition="$PARTITION_CPU" \
-        --nodes=1 --ntasks=1 --cpus-per-task=8 --mem=32G --time=03:00:00 ${dep[@]+"${dep[@]}"} \
+        --nodes=1 --ntasks=1 --cpus-per-task=8 --mem="${ARENA_MEM:-64G}" --time=08:00:00 ${dep[@]+"${dep[@]}"} \
         slurm/arena/job.sbatch candidates
     ;;
 *)
-    sed -n '2,10p' "$0"
+    sed -n '2,11p' "$0"
     exit 2
     ;;
 esac

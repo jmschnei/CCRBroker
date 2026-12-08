@@ -264,7 +264,23 @@ def evaluate(
         [uv, "run", "python", "./router_inference/check_config_prediction_files.py", router_name, split],
         arena_dir,
     )
-    _run([uv, "run", "python", "./llm_evaluation/run.py", router_name, split, "--force"], arena_dir)
+    # cada hilo lanza procesos de test de LiveCodeBench con hasta 2 GB extra cada uno:
+    # 16 hilos (el valor por defecto de upstream) agotan un trabajo de 32 GB
+    workers = os.environ.get("ROUTERARENA_EVAL_WORKERS", "8")
+    _run(
+        [
+            uv,
+            "run",
+            "python",
+            "./llm_evaluation/run.py",
+            router_name,
+            split,
+            "--force",
+            "--num-workers",
+            workers,
+        ],
+        arena_dir,
+    )
     return dict(json.loads((Path(arena_dir) / "metrics.json").read_text(encoding="utf-8")))
 
 
