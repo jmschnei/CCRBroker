@@ -1,7 +1,7 @@
 # Estado del Proyecto: Routedata
 
-**Fecha de verificación:** 2026-12-07
-**Estado:** ✅ Ingestión validada, evaluación local de Fase 1 ejecutada y 5 routers publicados de LLMRouterBench reproducidos con 5 semillas (cluster Pegasus). ✅ Fase 0 medida para los 7 modelos de 1 GPU. Pendientes: RouterArena `sub_10`, comparación routers/baselines en el mismo escenario y los 2 modelos grandes de la Fase 0.
+**Fecha de verificación:** 2026-12-08
+**Estado:** ✅ Ingestión validada, evaluación local de Fase 1 ejecutada y 5 routers publicados de LLMRouterBench reproducidos con 5 semillas (cluster Pegasus). ✅ Fase 0 medida para los 7 modelos de 1 GPU. ✅ RouterArena `sub_10` con el evaluador oficial para los 7 modelos de 1 GPU como routers de un solo modelo. Pendientes: comparación routers/baselines en el mismo escenario y los 2 modelos grandes de la Fase 0.
 
 ## Resumen
 
@@ -38,6 +38,26 @@
 - Cambios a upstream: el parche de `text_dim` en el entrenamiento MF de RouteLLM (bug de upstream) y el servidor de embeddings local en lugar de su API.
 - Ejecución: `slurm/llmrb/` y `docs/slurm_llmrouterbench.md`. Los embeddings se calculan en GPU en `precompute`; los routers corren en CPU leyendo solo la caché. Los resultados están en el cluster (`outputs/llmrouterbench_repro/`, fuera de git).
 - Pendiente: compararlos con puntos de referencia en su mismo escenario, split y métrica (aleatorio, mejor modelo único elegido en train, mejor modelo por dataset y oráculo por consulta): `python scripts/run_llmrouterbench_baselines.py compare`, o `./slurm/llmrb/submit.sh compare` en el cluster. Las baselines locales de arriba usan los mismos 20 modelos y 15 datasets que Avengers y EmbedLLM, pero con su propio split.
+
+## Fase 1 · RouterArena `sub_10` (evaluador oficial)
+
+Cada modelo de 1 GPU del pool, evaluado como router que siempre lo elige. Evaluador oficial de RouterArena (commit `18383b4`), 809 preguntas, sin llamadas a APIs externas. Generación con vLLM en el cluster: temperatura 0, hasta 4096 tokens de salida, thinking desactivado donde el modelo lo permite. Coste con la tabla de precios locales de RouterArena (parámetros activos, 16 bits), no con los precios de la Fase 0.
+
+| Modelo | Exactitud | USD / 1000 consultas | Arena score | Opt.Sel |
+|---|---|---|---|---|
+| Qwen/Qwen3-8B | 58,4 % | 0,081 | 0,595 | 0,189 |
+| zai-org/GLM-Z1-9B-0414 | 57,4 % | 0,410 | 0,574 | 0,047 |
+| google/gemma-2-9b-it | 50,0 % | 0,069 | 0,516 | 0,170 |
+| Qwen/Qwen2.5-Coder-7B-Instruct | 48,3 % | 0,077 | 0,499 | 0,225 |
+| deepseek-ai/DeepSeek-R1-0528-Qwen3-8B | 46,7 % | 1,181 | 0,468 | 0,013 |
+| meta-llama/Llama-3.1-8B-Instruct | 41,5 % | 0,114 | 0,431 | 0,049 |
+| Qwen/Qwen3-0.6B | 26,3 % | 0,043 | 0,280 | 0,307 |
+
+- Mejor modelo único: Qwen3-8B, que además es de los más baratos. GLM-Z1 casi lo iguala, pero cuesta 5 veces más.
+- Margen para un router: en 613 de las 809 preguntas (75,8 %) al menos un modelo del pool acierta del todo, frente al 58,4 % del mejor modelo único. Un router puede ganar hasta ~17 puntos.
+- Los dos modelos de razonamiento (DeepSeek-R1-Qwen3-8B y GLM-Z1) son los más caros porque generan muchos más tokens. DeepSeek-R1 queda por debajo de Qwen3-8B, su modelo base, con 15 veces su coste. Probable causa, sin comprobar: razonamientos cortados por el límite de 4096 tokens.
+- Opt.Sel: fracción de las 613 preguntas en las que el modelo es el más barato de los que aciertan. Qwen3-0.6B tiene el valor más alto porque es el más barato cuando acierta.
+- Faltan Llama-3.1-70B y Qwen3-235B-A22B (`MODELS=large ./slurm/arena/submit.sh generate`). Resultados en el cluster (`outputs/routerarena/vllm/`, fuera de git).
 
 ## Fase 0 · Infraestructura
 
@@ -124,7 +144,8 @@ Agentes disponibles: `random`, `cost`, `quality`, `latency`, `hybrid` y `heurist
 - [x] Reproducir al menos cinco métodos publicados del benchmark con sus implementaciones/configuraciones (2026-12-07).
 - [ ] Comparar los routers reproducidos con las baselines locales en el mismo escenario.
 - [ ] Medir en Fase 0 los dos modelos multi-GPU (Llama-3.1-70B, Qwen3-235B-A22B).
-- [ ] Generar resultados para los candidatos y evaluar calidad en RouterArena `sub_10` sin entrenar ni ajustar con su contenido.
+- [x] Generar resultados para los candidatos y evaluar calidad en RouterArena `sub_10` sin entrenar ni ajustar con su contenido (7 modelos de 1 GPU, 2026-12-08).
+- [ ] RouterArena `sub_10` para Llama-3.1-70B y Qwen3-235B-A22B, y evaluar routers (no solo modelos únicos).
 - [ ] Validar agentes con datos reales y documentar métricas.
 - [ ] Completar flujos de generación/evaluación de Fases 2–5 y comprobar sus criterios de paso.
 
