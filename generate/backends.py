@@ -52,9 +52,16 @@ class VLLMBackend:
         max_model_len: int = 16384,
         **kw,
     ):
+        from transformers import AutoConfig
         from vllm import LLM  # import perezoso
 
         self.name, self.revision = model, revision
+        # vLLM se niega a arrancar si max_model_len supera el contexto del modelo
+        # (p. ej. gemma-2-9b-it: 8192); se recorta al límite del modelo
+        limit = getattr(AutoConfig.from_pretrained(model, revision=revision), "max_position_embeddings", None)
+        if limit:
+            max_model_len = min(max_model_len, int(limit))
+        self.max_model_len = max_model_len
         self.llm = LLM(
             model=model,
             revision=revision,
@@ -73,6 +80,11 @@ class VLLMBackend:
         from vllm import SamplingParams
 
         t0 = time.time()
+        prompts = [self._prompt(r) for r in reqs]
+        # un prompt que no cabe en el contexto hace fallar todo el lote en vLLM: se devuelve
+        # como respuesta vacía (cuenta como fallo del modelo) y el resto del lote sigue
+        lens = [len(self.tok.encode(p, add_special_tokens=False)) for p in prompts]
+        fits = [n < self.max_model_len for n in lens]
         sps = [
             SamplingParams(
                 temperature=r.temperature,
@@ -84,19 +96,18 @@ class VLLMBackend:
             )
             for r in reqs
         ]
-        outs = self.llm.generate([self._prompt(r) for r in reqs], sps)
+        idx = [i for i, ok in enumerate(fits) if ok]
+        outs = self.llm.generate([prompts[i] for i in idx], [sps[i] for i in idx]) if idx else []
         dt = (time.time() - t0) / max(1, len(reqs))
-        res = []
-        for o in outs:
+        res = [GenResult(text="", in_tokens=n, out_tokens=0, finish_reason="too_long") for n in lens]
+        for i, o in zip(idx, outs, strict=True):
             c = o.outputs[0]
-            res.append(
-                GenResult(
-                    text=c.text,
-                    in_tokens=len(o.prompt_token_ids),
-                    out_tokens=len(c.token_ids),
-                    finish_reason=c.finish_reason or "stop",
-                    latency_s=dt,
-                )
+            res[i] = GenResult(
+                text=c.text,
+                in_tokens=len(o.prompt_token_ids),
+                out_tokens=len(c.token_ids),
+                finish_reason=c.finish_reason or "stop",
+                latency_s=dt,
             )
         return res
 
