@@ -7,7 +7,12 @@ sources_quota: {mmlu_pro: 300, math500: 200, gpqa_diamond: 100, humaneval: 100, 
 # respuestas de RouterArena mostraron que 4096 tokens cortan el 8-15 % de los modelos de razonamiento
 efforts: [nothink, think_low, think_mid, think_high]
 budgets_tokens: [100, 500, null]
-# todo el pool (configs/pool_openweights.yaml); quita modelos aquí para un piloto más pequeño
+# corte duro: con presupuesto y sin thinking, max_tokens = ceil(1.1 × presupuesto); el presupuesto
+# sigue en el prompt. El piloto de 2026-12-09 mostró que solo con el prompt los modelos grandes lo
+# cumplían en un 38-81 %. null: solo en el prompt
+budget_hard_cap: 1.1
+# pool sin Llama-3.1-70B: en el piloto de 2026-12-09 Qwen3-8B sin thinking lo superó
+# (0,70 frente a 0,62) con ~1/7 de su coste proyectado
 models:
   - Qwen/Qwen3-0.6B
   - Qwen/Qwen3-8B
@@ -16,8 +21,11 @@ models:
   - zai-org/GLM-Z1-9B-0414
   - Qwen/Qwen2.5-Coder-7B-Instruct
   - deepseek-ai/DeepSeek-R1-0528-Qwen3-8B
-  - meta-llama/Llama-3.1-70B-Instruct
   - Qwen/Qwen3-235B-A22B-Instruct-2507
+# DeepSeek-R1 razona aunque se le cierre el bloque <think>: sus configuraciones nothink quedaron
+# dominadas por sus think_* (piloto de 2026-12-09), así que solo recibe niveles de thinking
+efforts_by_model:
+  deepseek-ai/DeepSeek-R1-0528-Qwen3-8B: [think_low, think_mid, think_high]
 batch: 256                   # peticiones por lote a vLLM (más alto = más throughput, checkpoints más espaciados)
 seed: 0
 judge_subsample: 0.2         # en el piloto, juzgar solo el 20 % de las tareas abiertas

@@ -73,6 +73,7 @@ def _pilot_tables(a, cfg, pool):
             price_in=0.0,
             price_out=0.0,
             thinking=pool["models"][m]["thinking"],
+            efforts=(cfg.get("efforts_by_model") or {}).get(m),
         )
         for m in names
     }
@@ -181,6 +182,7 @@ def main(argv=None):
             batch=int(cfg.get("batch", 64)),
             seed=cfg.get("seed", 0),
             write_tables=not prepared,
+            budget_cap=cfg.get("budget_hard_cap", 1.1),
         )
         print("piloto completado en", a.out, "(precios en 0: derívalos con `report` tras medir tok/s)")
 

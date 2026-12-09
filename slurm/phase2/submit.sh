@@ -20,6 +20,8 @@ export PILOT_CFG="${PILOT_CFG:-configs/configroute_pilot.yaml}"
 dep=(${DEPENDENCY:+--dependency=$DEPENDENCY})
 
 models() { MODELS="$MODELS" bash slurm/phase0/submit.sh list; }
+# modelos de la lista `models:` de PILOT_CFG (los demás no tienen configuraciones en RUN_DIR)
+cfg_models() { awk '/^models:/{f=1;next} f&&/^[^ #]/{f=0} f&&/^ *- /{sub(/^ *- */,"");sub(/ *#.*/,"");print}' "$PILOT_CFG"; }
 
 case "${1:-}" in
 queries)
@@ -29,6 +31,7 @@ queries)
     ;;
 generate)
     models | while read -r name tp; do
+        cfg_models | grep -qxF "$name" || { echo "omitido (no está en $PILOT_CFG): $name" >&2; continue; }
         sbatch --parsable --export=ALL,MODEL="$name" --job-name="p2-${name##*/}" \
             --partition="$PARTITION_VLLM" --gpus="$tp" --nodes=1 --ntasks=1 \
             --cpus-per-task=$((8 * tp)) --mem=$((64 * tp))G --time=12:00:00 ${dep[@]+"${dep[@]}"} \

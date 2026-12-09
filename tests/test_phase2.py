@@ -266,6 +266,55 @@ def test_math_verifier_reads_thinking_style_answers():
     assert verify_math("Final answer: \\boxed{\\frac{1}{3}}", "\\frac{1}{2}") == 0.0
     assert extract_letter("**Final Answer**\n\\boxed{D}") == "D"
     assert extract_letter("**Final Answer:** (C)") == "C"
+    # Qwen2.5-Coder: delimitadores \\( \\) y unidades en la referencia
+    assert verify_math("Final answer: \\( 32 \\)", "32") == 1.0
+    assert verify_math("Final answer: \\(\\frac{13}{18}\\)", "\\frac{13}{18}") == 1.0
+    assert verify_math("Final answer: 5.4", "5.4 \\text{ cents}") == 1.0
+    assert verify_math("Final answer: \\(\\sqrt{2}\\)", "2") == 0.0
+
+
+def test_budget_hard_cap_and_efforts_by_model():
+    """Con presupuesto y sin thinking, max_tokens = ceil(1.1 × presupuesto); `efforts` por modelo."""
+    from generate.backends import GenResult
+
+    class Rec:
+        def __init__(self):
+            self.max_tokens = []
+
+        def generate(self, reqs):
+            self.max_tokens += [r.max_tokens for r in reqs]
+            return [GenResult(text="Final answer: A", in_tokens=3, out_tokens=5) for _ in reqs]
+
+    grid = CR.build_config_grid(
+        {
+            "m": {"revision": "r", "price_in": 0, "price_out": 0, "thinking": True},
+            "d": {"revision": "r", "price_in": 0, "price_out": 0, "thinking": True, "efforts": ["think_low"]},
+        },
+        budgets=(100, None),
+        efforts=("nothink", "think_low"),
+    )
+    assert sorted(grid.config_id) == ["d|think_low|def", "m|nothink|100", "m|nothink|def", "m|think_low|def"]
+    q = pd.DataFrame(
+        {
+            "query_id": ["q1"],
+            "text": ["2+2?"],
+            "options": [""],
+            "answer": ["4"],
+            "meta": ['{"task_type": "math"}'],
+        }
+    )
+    for cap, expected in ((1.1, 110), (None, 4096)):
+        rec = Rec()
+        with tempfile.TemporaryDirectory() as d:
+            CR.run(
+                q,
+                grid[grid.config_id == "m|nothink|100"],
+                lambda m, r, rec=rec: rec,
+                d,
+                budget_cap=cap,
+                log=lambda *_: None,
+            )
+        assert rec.max_tokens == [expected]
 
 
 if __name__ == "__main__":

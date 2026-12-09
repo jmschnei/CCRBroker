@@ -65,6 +65,9 @@ def _strip_math(s: str) -> str:
     s = str(s).strip()
     b = last_boxed(s)
     s = b if b is not None else s
+    s = re.sub(r"\\[()\[\]]", "", s)  # delimitadores \( \) \[ \]
+    s = re.sub(r"\^\{\\text\{(?:st|nd|rd|th)\}\}", "", s)  # 12^{\text{th}}
+    s = re.sub(r"\\(?:text|mbox)\{\s[^}]*\}\s*$", "", s)  # unidades: 5.4 \text{ cents}
     s = s.replace("\n", "").replace("\\!", "").replace("\\,", "").replace("\\;", "").replace("\\ ", "")
     s = re.sub(r"\\(?:left|right)\b", "", s)
     s = s.replace("\\dfrac", "\\frac").replace("\\tfrac", "\\frac")
