@@ -124,8 +124,11 @@ def load_source(name: str, seed: int = 0) -> pd.DataFrame:  # requiere `datasets
 
 
 def drop_duplicates_across(queries: pd.DataFrame) -> pd.DataFrame:
-    """Elimina casi-duplicados exactos entre fuentes (mismo texto normalizado)."""
-    return queries.drop_duplicates(subset="cluster_id", keep="first").reset_index(drop=True)
+    """Elimina casi-duplicados exactos entre fuentes (mismo texto normalizado) y deja `cluster_id`
+    global. Los `cluster_id` de `normalize` se numeran dentro de cada fuente: compararlos entre
+    fuentes descartaría consultas distintas que solo comparten número."""
+    q = queries.assign(cluster_id=dedup_groups(queries["text"].tolist()))
+    return q.drop_duplicates(subset="cluster_id", keep="first").reset_index(drop=True)
 
 
 def assign_empirical_difficulty(queries: pd.DataFrame, Q: np.ndarray, easy=0.8, hard=0.2) -> pd.DataFrame:

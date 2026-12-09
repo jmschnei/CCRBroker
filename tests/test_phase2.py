@@ -215,6 +215,17 @@ def test_prepare_then_parallel_pilot_per_model():
             "responses_a.jsonl",
             "responses_b.jsonl",
         ]
+        import subprocess
+        import sys
+
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        bd = subprocess.run(
+            [sys.executable, os.path.join(root, "scripts/pilot_breakdown.py"), out, "think_low"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        assert "a|think_low|def" in bd and "mmlu_pro" in bd
 
 
 if __name__ == "__main__":
@@ -227,3 +238,21 @@ if __name__ == "__main__":
     ):
         t()
         print("OK ", t.__name__)
+
+
+def test_drop_duplicates_across_compares_text_not_per_source_ids():
+    """cluster_id de normalize se numera por fuente: no debe descartar consultas distintas."""
+    import pandas as pd
+
+    from generate import build_queries as BQ
+    from routedata.splits import dedup_groups
+
+    parts = []
+    for name, n in (("a", 50), ("b", 20), ("c", 10)):
+        t = [f"{name} question {i}" for i in range(n)]
+        parts.append(pd.DataFrame(dict(text=t, source_dataset=name, cluster_id=dedup_groups(t))))
+    dup = pd.DataFrame(dict(text=["A   Question 3"], source_dataset="c", cluster_id=[0]))
+    q = BQ.drop_duplicates_across(pd.concat(parts + [dup], ignore_index=True))
+    assert len(q) == 80
+    assert q.source_dataset.value_counts().to_dict() == {"a": 50, "b": 20, "c": 10}
+    assert q.cluster_id.is_unique

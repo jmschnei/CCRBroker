@@ -1,7 +1,7 @@
 # Estado del Proyecto: Routedata
 
 **Fecha de verificación:** 2026-12-08
-**Estado:** ✅ Ingestión validada, evaluación local de Fase 1 ejecutada y 5 routers publicados de LLMRouterBench reproducidos con 5 semillas (cluster Pegasus). ✅ Fase 0 medida para los 9 modelos del pool. ✅ RouterArena `sub_10` con el evaluador oficial para los 9 modelos del pool como routers de un solo modelo. ✅ Routers comparados con puntos de referencia en su mismo escenario. En curso: piloto de la Fase 2.
+**Estado:** ✅ Ingestión validada, evaluación local de Fase 1 ejecutada y 5 routers publicados de LLMRouterBench reproducidos con 5 semillas (cluster Pegasus). ✅ Fase 0 medida para los 9 modelos del pool. ✅ RouterArena `sub_10` con el evaluador oficial para los 9 modelos del pool como routers de un solo modelo. ✅ Routers comparados con puntos de referencia en su mismo escenario. ✅ Piloto de la Fase 2 ejecutado (muestra incompleta por un fallo ya corregido; pendiente: juez y anomalía de Qwen3 con thinking).
 
 ## Resumen
 
@@ -88,6 +88,16 @@ Cada modelo del pool, evaluado como router que siempre lo elige. Evaluador ofici
 - Los dos modelos de razonamiento (DeepSeek-R1-Qwen3-8B y GLM-Z1) son los más caros porque generan muchos más tokens. DeepSeek-R1 queda por debajo de Qwen3-8B, su modelo base, con 15 veces su coste: 124 de sus 809 respuestas se cortan en el límite de 4096 tokens (GLM-Z1: 62).
 - Opt.Sel: fracción de las 656 preguntas en las que el modelo es el más barato de los que aciertan. Qwen3-0.6B tiene el valor más alto porque es el más barato cuando acierta. Al añadir los modelos grandes los valores de los pequeños bajan ligeramente porque cambia el conjunto de preguntas.
 - Resultados en el cluster (`outputs/routerarena/vllm/`, fuera de git).
+
+## Fase 2 · Piloto ConfigRoute (2026-12-09)
+
+39 configuraciones (9 modelos; `nothink` con presupuestos de 100, 500 y sin límite en el prompt; `think_low/mid/high` con budget forcing en los 4 modelos con thinking). Temperatura 0,2. Informe en el cluster: `data/pilot/REPORT.md`; desglose por fuente con `python scripts/pilot_breakdown.py data/pilot [modelo]`.
+
+- **Muestra incompleta por un fallo, ya corregido.** El piloto usó 705 consultas en lugar de 1000. `drop_duplicates_across` comparaba `cluster_id` entre fuentes, pero esos identificadores se numeran dentro de cada fuente, así que descartaba consultas distintas que compartían número. Afectó sobre todo a las fuentes pequeñas (Arena-Hard: 122 de 300; el 17,3 % sin etiquetar de cada configuración son esas). Ahora se deduplica por texto en todo el conjunto. El piloto sirve para calibrar coste; la mezcla de fuentes está sesgada hacia MMLU-Pro.
+- **Mejores configuraciones (acierto sobre las consultas con verificador):** Qwen3-235B `nothink|500` 0,801; Qwen3-235B `nothink|100` 0,784; DeepSeek-R1-Qwen3-8B `think_high` 0,715; DeepSeek-R1 `think_mid` 0,679; GLM-Z1 `think_mid` 0,669; Llama-3.1-70B `nothink|100` 0,612.
+- **El esfuerzo ayuda a los modelos de razonamiento y perjudica a Qwen3.** DeepSeek-R1: 0,602 → 0,679 → 0,715 de `think_low` a `think_high`; GLM-Z1: 0,593 → 0,669 → 0,666. Qwen3-8B empeora (0,497 → 0,451 → 0,415, todas por debajo de `nothink` 0,544) y Qwen3-0.6B no mejora. Sin verificar; hipótesis: Qwen3 desaconseja decodificación casi voraz en modo thinking (recomienda temperatura 0,6, top-p 0,95), y con 0,2 entra en bucles.
+- **El presupuesto en el prompt se cumple poco.** Con 100 tokens, entre 7 % (DeepSeek-R1) y 61 % (Qwen3-0.6B) de respuestas dentro de 1,1 × presupuesto; con 500, de 37 % a 94 %. La puerta de ≥ 80 % en modelos grandes falla (235B: 45 % y 70 %; 70B: 38 % y 81 %). Aun así el presupuesto cambia el acierto: Qwen3-235B sin límite baja a 0,750 porque el 11,9 % de sus respuestas se corta en 4096 tokens.
+- **Proyección a 8000 consultas y las 39 configuraciones:** ≈ 80 GPU-horas, ≈ 279 USD, dentro del rango previsto en el PLAN (40–650 GPU-horas). Qwen3-235B es el 48 % (38 GPU-h) y Llama-3.1-70B el 17 %. No incluye jueces y se calculó con la mezcla sesgada de arriba.
 
 ## Fase 0 · Infraestructura
 
