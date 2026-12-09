@@ -8,6 +8,9 @@ python -m generate.run_phase2 pilot   --pool configs/pool_openweights.yaml --cfg
 python -m generate.run_phase2 judge   --run-dir data/pilot --pool configs/pool_openweights.yaml [--backend vllm|mock]
 python -m generate.run_phase2 audit-export --run-dir data/pilot --n 150
 python -m generate.run_phase2 audit-import --run-dir data/pilot --sheet data/pilot/audit/audit_sheet_filled.csv
+python -m generate.run_phase2 rescore --run-dir data/pilot
+  (vuelve a verificar las respuestas guardadas con los verificadores actuales; no ejecuta código:
+   las etiquetas de HumanEval se conservan. Copia de seguridad en responses_*.jsonl.bak)
 python -m generate.run_phase2 report  --run-dir data/pilot --pool configs/pool_openweights.yaml --cfg configs/configroute_pilot.yaml
 """
 
@@ -26,6 +29,8 @@ from . import build_queries as BQ
 from . import configroute as CR
 from . import phase2 as P2
 from .backends import GenResult, MockBackend
+from .prompts import build_messages
+from .verifiers import verify
 
 
 class _JudgeMock:
@@ -81,10 +86,44 @@ def _pilot_tables(a, cfg, pool):
     return q, cfgs
 
 
+def _rescore(run_dir):
+    """Recalcula `correct` de las respuestas con verificador sin ejecutar código (mc, math, exact)."""
+    q = load_table(os.path.join(run_dir, "queries")).set_index("query_id")
+    tasks = {qid: build_messages(row)[1] for qid, row in q.iterrows()}
+    for f in sorted(os.listdir(run_dir)):
+        if not (f.startswith("responses_") and f.endswith(".jsonl")):
+            continue
+        path = os.path.join(run_dir, f)
+        if not os.path.exists(path + ".bak"):
+            os.replace(path, path + ".bak")
+        rows = [json.loads(x) for x in open(path + ".bak", encoding="utf-8") if x.strip()]
+        changed = 0
+        for r in rows:
+            ttype = tasks.get(r["query_id"])
+            if r.get("label_source") != "verifier" or ttype not in ("mc", "math", "exact"):
+                continue
+            new, _ = verify(ttype, r.get("response_text") or "", q.at[r["query_id"], "answer"])
+            changed += new != r.get("correct")
+            r["correct"] = new
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
+            fh.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+        os.replace(path + ".tmp", path)
+        print(f"{f}: {len(rows)} respuestas, {changed} etiquetas cambiadas")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("build-queries", "prepare", "pilot", "judge", "audit-export", "audit-import", "report"):
+    for name in (
+        "build-queries",
+        "prepare",
+        "pilot",
+        "judge",
+        "audit-export",
+        "audit-import",
+        "rescore",
+        "report",
+    ):
         p = sub.add_parser(name)
         for a in (
             "--cfg",
@@ -175,6 +214,9 @@ def main(argv=None):
         )
         json.dump(met, open(os.path.join(a.run_dir, "judge_vs_human.json"), "w"), indent=2)
         print(met)
+
+    elif a.cmd == "rescore":
+        _rescore(a.run_dir)
 
     elif a.cmd == "report":
         pool = _pool(a.pool)

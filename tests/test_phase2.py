@@ -226,6 +226,34 @@ def test_prepare_then_parallel_pilot_per_model():
             check=True,
         ).stdout
         assert "a|think_low|def" in bd and "mmlu_pro" in bd
+        before = CR.load_responses(out)
+        RP.main(["rescore", "--run-dir", out])
+        RP.main(["rescore", "--run-dir", out])  # idempotente: siempre parte de la copia .bak
+        after = CR.load_responses(out)
+        assert len(after) == len(before) and os.path.exists(os.path.join(out, "responses_a.jsonl.bak"))
+        assert after.correct.fillna(-1).tolist() == before.correct.fillna(-1).tolist()
+
+
+def test_math_verifier_reads_thinking_style_answers():
+    """Qwen3 con thinking cierra con «**Final Answer**» y \\boxed{...} en otra línea."""
+    from generate.verifiers import extract_letter, verify_math
+
+    ok = [
+        ("razono...\n\n**Final Answer**\n\\[\n\\boxed{12}\n\\]", "12"),
+        ("**Final Answer:** $\\boxed{\\frac{1}{2}}$", "\\frac{1}{2}"),
+        ("Final answer: \\dfrac{1}{2}", "\\frac12"),
+        ("Final answer: 0.5", "\\frac{1}{2}"),
+        ("Final answer: \\left( 3, \\frac{\\pi}{2} \\right)", "\\left( 3, \\frac{\\pi}{2} \\right)"),
+        ("Final answer: 10,080", "10080"),
+        ("Final answer: 90^\\circ", "90"),
+        ("the answer is \\boxed{-\\frac{2}{3}}", "-\\frac{2}{3}"),
+    ]
+    for text, gold in ok:
+        assert verify_math(text, gold) == 1.0, (text, gold)
+    assert verify_math("Final answer: 7", "8") == 0.0
+    assert verify_math("Final answer: \\boxed{\\frac{1}{3}}", "\\frac{1}{2}") == 0.0
+    assert extract_letter("**Final Answer**\n\\boxed{D}") == "D"
+    assert extract_letter("**Final Answer:** (C)") == "C"
 
 
 if __name__ == "__main__":
