@@ -232,6 +232,18 @@ def test_prepare_then_parallel_pilot_per_model():
         after = CR.load_responses(out)
         assert len(after) == len(before) and os.path.exists(os.path.join(out, "responses_a.jsonl.bak"))
         assert after.correct.fillna(-1).tolist() == before.correct.fillna(-1).tolist()
+        bak = os.path.join(out, "responses_a.jsonl.bak")
+        rows = [json.loads(x) for x in open(bak)]
+        i = next(k for k, x in enumerate(rows) if x["label_source"] == "verifier")
+        rows[i]["correct"] = 1.0 - rows[i]["correct"]  # simula una etiqueta que cambia
+        open(bak, "w").writelines(json.dumps(x) + "\n" for x in rows)
+        diff = subprocess.run(
+            [sys.executable, os.path.join(root, "scripts/pilot_label_diff.py"), out],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        assert rows[i]["config_id"] in diff and "extraído:" in diff
 
 
 def test_math_verifier_reads_thinking_style_answers():
