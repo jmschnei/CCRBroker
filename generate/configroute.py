@@ -46,10 +46,11 @@ def sample_queries(sources: dict, quotas: dict, strat=("domain", "difficulty"), 
 
 def build_config_grid(models: dict, budgets=(None,), efforts=("nothink",), hardware="", price_date=""):
     """models: {model: {'revision':..., 'price_in':..., 'price_out':..., 'thinking': bool, 'price_source':...}}.
-    Solo los modelos con `thinking=True` reciben los niveles think_*; el resto solo 'nothink'."""
+    Solo los modelos con `thinking=True` reciben los niveles think_*; el resto solo 'nothink'.
+    `efforts` en la especificación de un modelo sustituye a la lista general para ese modelo."""
     rows = []
     for m, spec in models.items():
-        effs = efforts if spec.get("thinking") else ["nothink"]
+        effs = spec.get("efforts") or (efforts if spec.get("thinking") else ["nothink"])
         # El presupuesto de longitud solo se cruza con 'nothink'; los niveles think_* ya acotan el
         # razonamiento por su propio presupuesto (cruzarlos duplicaría configuraciones idénticas).
         pairs = [(e, b) for e in effs for b in (budgets if e == "nothink" else (None,))]
@@ -92,11 +93,17 @@ def run(
     batch: int = 64,
     seed: int = 0,
     log=print,
+    write_tables: bool = True,
+    budget_cap: float | None = 1.1,
 ):
-    """backend_factory(model, revision) -> Backend. Reanuda saltando (query, config, run) ya hechos."""
+    """backend_factory(model, revision) -> Backend. Reanuda saltando (query, config, run) ya hechos.
+    write_tables=False: las tablas queries/configs ya están en out_dir (trabajos paralelos por modelo).
+    budget_cap: con presupuesto de longitud y sin thinking, max_tokens = ceil(budget_cap × presupuesto)
+    (corte duro; el presupuesto también va en el prompt). None: solo en el prompt, sin cortar."""
     os.makedirs(out_dir, exist_ok=True)
-    save_table(queries, os.path.join(out_dir, "queries"))
-    save_table(configs, os.path.join(out_dir, "configs"))
+    if write_tables:
+        save_table(queries, os.path.join(out_dir, "queries"))
+        save_table(configs, os.path.join(out_dir, "configs"))
     done = _done_keys(out_dir)
     for model, cfgs in configs.groupby("model", sort=False):
         todo_any = any((q, c, run_id) not in done for c in cfgs["config_id"] for q in queries["query_id"])
@@ -123,11 +130,11 @@ def run(
                             else dict(r.get("meta") or {})
                         )
                         meta.update(query_id=r["query_id"], answer=r.get("answer", ""))
-                        mt = (
-                            (b if b else eff.answer_reserve)
-                            if not eff.enable_thinking
-                            else eff.answer_reserve
-                        )
+                        # el presupuesto va en el prompt y, con budget_cap, también se corta en él
+                        # (con thinking, run_with_effort fija sus propios topes)
+                        mt = eff.answer_reserve
+                        if b is not None and budget_cap is not None and not eff.enable_thinking:
+                            mt = min(mt, int(np.ceil(round(budget_cap * b, 6))))
                         reqs.append(GenRequest(messages=msgs, max_tokens=mt, seed=seed, meta=meta))
                     _t0 = time.time()
                     res = run_with_effort(backend, reqs, eff)

@@ -1,9 +1,9 @@
 """Construcción de las consultas de ConfigRoute a partir de datasets públicos.
 
-AVISO: los esquemas de columnas de abajo proceden de mi memoria de las fichas de Hugging Face
-y NO se han verificado desde este entorno (sin red). Ejecuta `python -m generate.build_queries
-inspect <nombre>` en tu máquina y ajusta `map` si difiere. Comprueba también licencia y
-condiciones de uso (GPQA es de acceso restringido; no lo redistribuyas).
+Columnas de MMLU-Pro, MATH-500, HumanEval y Arena-Hard v0.1 comprobadas contra el servidor de
+datasets de Hugging Face el 2026-12-08. GPQA es de acceso restringido (requiere aceptar sus
+condiciones y un token de HF; no lo redistribuyas): sus columnas no se han podido comprobar, usa
+`python -m generate.build_queries inspect gpqa_diamond`. Cada fuente se fija a una revisión.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from routedata.splits import dedup_groups
 SOURCES = {
     "mmlu_pro": dict(
         hf="TIGER-Lab/MMLU-Pro",
+        revision="b189ec765aa7ed75c8acfea42df31fdae71f97be",
         split="test",
         task="mc",
         domain="knowledge",
@@ -26,6 +27,7 @@ SOURCES = {
     ),
     "math500": dict(
         hf="HuggingFaceH4/MATH-500",
+        revision="6e4ed1a2a79af7d8630a6b768ec859cb5af4d3be",
         split="test",
         task="math",
         domain="math",
@@ -45,10 +47,20 @@ SOURCES = {
     ),
     "humaneval": dict(
         hf="openai/openai_humaneval",
+        revision="7dce6050a7d6d172f3cc5c32aa97f52fa1a2e544",
         split="test",
         task="code",
         domain="code",
         map=dict(text="prompt", tests="test", entry="entry_point"),
+    ),
+    # 500 consultas abiertas, Apache-2.0, sin respuesta de referencia: las puntúa el juez
+    "arena_hard": dict(
+        hf="lmarena-ai/arena-hard-auto-v0.1",
+        revision="2a69efe86cff85c593cfd4c2b4491c128e52c6f1",
+        split="train",
+        task="open",
+        domain="instruction_open",
+        map=dict(turns="turns", category="cluster"),
     ),
 }
 
@@ -63,7 +75,8 @@ def normalize(df: pd.DataFrame, name: str, spec: dict, seed: int = 0) -> pd.Data
     m, task, rng = spec["map"], spec["task"], np.random.default_rng(seed)
     rows = []
     for i, r in df.reset_index(drop=True).iterrows():
-        meta, options, answer, text = {"task_type": task}, None, "", str(r[m["text"]])
+        meta, options, answer = {"task_type": task}, None, ""
+        text = str(r[m["turns"]][0]["content"]) if task == "open" else str(r[m["text"]])
         if task == "mc":
             options = list(r[m["options"]])
             answer = str(r[m["answer"]]).strip().upper()
@@ -106,13 +119,16 @@ def load_source(name: str, seed: int = 0) -> pd.DataFrame:  # requiere `datasets
     from datasets import load_dataset
 
     spec = SOURCES[name]
-    ds = load_dataset(spec["hf"], spec.get("config"), split=spec["split"])
+    ds = load_dataset(spec["hf"], spec.get("config"), split=spec["split"], revision=spec.get("revision"))
     return normalize(ds.to_pandas(), name, spec, seed)
 
 
 def drop_duplicates_across(queries: pd.DataFrame) -> pd.DataFrame:
-    """Elimina casi-duplicados exactos entre fuentes (mismo texto normalizado)."""
-    return queries.drop_duplicates(subset="cluster_id", keep="first").reset_index(drop=True)
+    """Elimina casi-duplicados exactos entre fuentes (mismo texto normalizado) y deja `cluster_id`
+    global. Los `cluster_id` de `normalize` se numeran dentro de cada fuente: compararlos entre
+    fuentes descartaría consultas distintas que solo comparten número."""
+    q = queries.assign(cluster_id=dedup_groups(queries["text"].tolist()))
+    return q.drop_duplicates(subset="cluster_id", keep="first").reset_index(drop=True)
 
 
 def assign_empirical_difficulty(queries: pd.DataFrame, Q: np.ndarray, easy=0.8, hard=0.2) -> pd.DataFrame:

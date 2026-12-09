@@ -1,10 +1,16 @@
 """CLI de la Fase 2.  Uso (desde la raíz del kit):
 
 python -m generate.run_phase2 build-queries --cfg configs/configroute_pilot.yaml --out data/queries [--open-ended abiertas.jsonl]
+python -m generate.run_phase2 prepare --pool configs/pool_openweights.yaml --cfg configs/configroute_pilot.yaml --queries data/queries --out data/pilot
 python -m generate.run_phase2 pilot   --pool configs/pool_openweights.yaml --cfg configs/configroute_pilot.yaml --queries data/queries --out data/pilot [--backend vllm|mock] [--models m1,m2]
+  (`prepare` fija en --out las consultas y la rejilla completa; después, un `pilot --models <m>` por
+   modelo puede correr en paralelo, cada uno en su propio shard)
 python -m generate.run_phase2 judge   --run-dir data/pilot --pool configs/pool_openweights.yaml [--backend vllm|mock]
 python -m generate.run_phase2 audit-export --run-dir data/pilot --n 150
 python -m generate.run_phase2 audit-import --run-dir data/pilot --sheet data/pilot/audit/audit_sheet_filled.csv
+python -m generate.run_phase2 rescore --run-dir data/pilot
+  (vuelve a verificar las respuestas guardadas con los verificadores actuales; no ejecuta código:
+   las etiquetas de HumanEval se conservan. Copia de seguridad en responses_*.jsonl.bak)
 python -m generate.run_phase2 report  --run-dir data/pilot --pool configs/pool_openweights.yaml --cfg configs/configroute_pilot.yaml
 """
 
@@ -23,6 +29,8 @@ from . import build_queries as BQ
 from . import configroute as CR
 from . import phase2 as P2
 from .backends import GenResult, MockBackend
+from .prompts import build_messages
+from .verifiers import verify
 
 
 class _JudgeMock:
@@ -42,13 +50,81 @@ def _factory(kind, pool):
         return lambda m, rev: MockBackend(m, skill=sk[m])
     from .backends import VLLMBackend
 
-    return lambda m, rev: VLLMBackend(m, rev, tensor_parallel_size=pool["models"][m].get("tp", 1))
+    return lambda m, rev: VLLMBackend(
+        m,
+        rev,
+        tensor_parallel_size=pool["models"][m].get("tp", 1),
+        always_thinks=bool(pool["models"][m].get("always_thinks", False)),
+    )
+
+
+def _pilot_tables(a, cfg, pool):
+    """(queries, configs) del piloto: muestra de n_pilot consultas y la rejilla de cfg['models']
+    (por defecto, todo el pool)."""
+    q = load_table(a.queries + "/queries" if os.path.isdir(a.queries) else a.queries)
+    q = q.sample(n=min(cfg["n_pilot"], len(q)), random_state=cfg.get("seed", 0))
+    names = cfg.get("models") or list(pool["models"])
+    unknown = [m for m in names if m not in pool["models"]]
+    if unknown:
+        raise SystemExit(f"modelos fuera del pool: {unknown}")
+    models = {
+        m: dict(
+            revision=pool["models"][m]["revision"],
+            price_in=0.0,
+            price_out=0.0,
+            thinking=pool["models"][m]["thinking"],
+            efforts=(cfg.get("efforts_by_model") or {}).get(m),
+        )
+        for m in names
+    }
+    cfgs = CR.build_config_grid(
+        models,
+        budgets=tuple(cfg["budgets_tokens"]),
+        efforts=tuple(cfg["efforts"]),
+        hardware=pool["gpu"]["type"],
+        price_date=pool["gpu"]["price_date"],
+    )
+    return q, cfgs
+
+
+def _rescore(run_dir):
+    """Recalcula `correct` de las respuestas con verificador sin ejecutar código (mc, math, exact)."""
+    q = load_table(os.path.join(run_dir, "queries")).set_index("query_id")
+    tasks = {qid: build_messages(row)[1] for qid, row in q.iterrows()}
+    for f in sorted(os.listdir(run_dir)):
+        if not (f.startswith("responses_") and f.endswith(".jsonl")):
+            continue
+        path = os.path.join(run_dir, f)
+        if not os.path.exists(path + ".bak"):
+            os.replace(path, path + ".bak")
+        rows = [json.loads(x) for x in open(path + ".bak", encoding="utf-8") if x.strip()]
+        changed = 0
+        for r in rows:
+            ttype = tasks.get(r["query_id"])
+            if r.get("label_source") != "verifier" or ttype not in ("mc", "math", "exact"):
+                continue
+            new, _ = verify(ttype, r.get("response_text") or "", q.at[r["query_id"], "answer"])
+            changed += new != r.get("correct")
+            r["correct"] = new
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
+            fh.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+        os.replace(path + ".tmp", path)
+        print(f"{f}: {len(rows)} respuestas, {changed} etiquetas cambiadas")
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("build-queries", "pilot", "judge", "audit-export", "audit-import", "report"):
+    for name in (
+        "build-queries",
+        "prepare",
+        "pilot",
+        "judge",
+        "audit-export",
+        "audit-import",
+        "rescore",
+        "report",
+    ):
         p = sub.add_parser(name)
         for a in (
             "--cfg",
@@ -74,30 +150,39 @@ def main(argv=None):
         q = BQ.drop_duplicates_across(CR.sample_queries(src, cfg["sources_quota"], seed=cfg.get("seed", 0)))
         print(save_table(q, os.path.join(a.out, "queries")), len(q))
 
+    elif a.cmd == "prepare":
+        pool = _pool(a.pool)
+        q, cfgs = _pilot_tables(a, cfg, pool)
+        print(save_table(q, os.path.join(a.out, "queries")), len(q), "consultas")
+        print(save_table(cfgs, os.path.join(a.out, "configs")), len(cfgs), "configuraciones")
+        print(cfgs.groupby("model").size().to_string())
+
     elif a.cmd == "pilot":
         pool = _pool(a.pool)
-        q = load_table(a.queries + "/queries" if os.path.isdir(a.queries) else a.queries)
-        q = q.sample(n=min(cfg["n_pilot"], len(q)), random_state=cfg.get("seed", 0))
-        models = {
-            m: dict(revision=s["revision"], price_in=0.0, price_out=0.0, thinking=s["thinking"])
-            for m, s in pool["models"].items()
-            if not a.models or m in a.models.split(",")
-        }
-        cfgs = CR.build_config_grid(
-            models,
-            budgets=tuple(cfg["budgets_tokens"]),
-            efforts=tuple(cfg["efforts"]),
-            hardware=pool["gpu"]["type"],
-            price_date=pool["gpu"]["price_date"],
+        prepared = all(
+            any(os.path.exists(os.path.join(a.out, t + ext)) for ext in (".parquet", ".jsonl"))
+            for t in ("queries", "configs")
         )
+        if prepared:
+            q, cfgs = load_table(os.path.join(a.out, "queries")), load_table(os.path.join(a.out, "configs"))
+        else:
+            q, cfgs = _pilot_tables(a, cfg, pool)
+        if a.models:
+            wanted = a.models.split(",")
+            missing = [m for m in wanted if m not in set(cfgs["model"])]
+            if missing:
+                raise SystemExit(f"sin configuraciones para {missing} en {a.out}")
+            cfgs = cfgs[cfgs["model"].isin(wanted)]
         CR.run(
             q,
             cfgs,
             _factory(a.backend or "vllm", pool),
             a.out,
             run_id="pilot",
-            batch=64,
+            batch=int(cfg.get("batch", 64)),
             seed=cfg.get("seed", 0),
+            write_tables=not prepared,
+            budget_cap=cfg.get("budget_hard_cap", 1.1),
         )
         print("piloto completado en", a.out, "(precios en 0: derívalos con `report` tras medir tok/s)")
 
@@ -132,6 +217,9 @@ def main(argv=None):
         json.dump(met, open(os.path.join(a.run_dir, "judge_vs_human.json"), "w"), indent=2)
         print(met)
 
+    elif a.cmd == "rescore":
+        _rescore(a.run_dir)
+
     elif a.cmd == "report":
         pool = _pool(a.pool)
         q = load_table(os.path.join(a.run_dir, "queries"))
@@ -158,7 +246,7 @@ def main(argv=None):
         big = [m for m, s in pool["models"].items() if s.get("size_b", 0) >= 30]
         g = P2.gates(rep, jm, big_models=big, **cfg.get("gates", {}))
         md = P2.render_report_md(rep, g)
-        open(os.path.join(a.run_dir, "REPORT.md"), "w").write(md)
+        open(os.path.join(a.run_dir, "REPORT.md"), "w", encoding="utf-8").write(md)
         print(md)
 
 

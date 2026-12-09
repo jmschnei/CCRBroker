@@ -18,6 +18,8 @@ class GenRequest:
     seed: int = 0
     enable_thinking: bool | None = None  # Qwen3-like; None = no aplica
     stop: list | None = None
+    ignore_eos: bool = False  # generar exactamente max_tokens (benchmarks de throughput)
+    prefix: str = ""  # continuación del turno del asistente (solo VLLMBackend): budget forcing
     meta: dict = field(default_factory=dict)  # NO se envía al modelo (solo para el mock/trazas)
 
 
@@ -49,11 +51,22 @@ class VLLMBackend:
         tensor_parallel_size: int = 1,
         dtype: str = "bfloat16",
         max_model_len: int = 16384,
+        always_thinks: bool = False,
         **kw,
     ):
+        from transformers import AutoConfig
         from vllm import LLM  # import perezoso
 
         self.name, self.revision = model, revision
+        # modelos que razonan siempre (su plantilla ignora enable_thinking, p. ej. DeepSeek-R1,
+        # GLM-Z1): sin thinking se fuerza un bloque de razonamiento vacío, como hace Qwen3
+        self.always_thinks = always_thinks
+        # vLLM se niega a arrancar si max_model_len supera el contexto del modelo
+        # (p. ej. gemma-2-9b-it: 8192); se recorta al límite del modelo
+        limit = getattr(AutoConfig.from_pretrained(model, revision=revision), "max_position_embeddings", None)
+        if limit:
+            max_model_len = min(max_model_len, int(limit))
+        self.max_model_len = max_model_len
         self.llm = LLM(
             model=model,
             revision=revision,
@@ -66,31 +79,43 @@ class VLLMBackend:
 
     def _prompt(self, r: GenRequest):
         kw = {} if r.enable_thinking is None else {"enable_thinking": r.enable_thinking}
-        return self.tok.apply_chat_template(r.messages, tokenize=False, add_generation_prompt=True, **kw)
+        text = self.tok.apply_chat_template(r.messages, tokenize=False, add_generation_prompt=True, **kw)
+        if self.always_thinks and r.enable_thinking is False:
+            text += ("" if text.rstrip().endswith("<think>") else "<think>\n") + "\n</think>\n\n"
+        return text + r.prefix
 
     def generate(self, reqs):
         from vllm import SamplingParams
 
         t0 = time.time()
+        prompts = [self._prompt(r) for r in reqs]
+        # un prompt que no cabe en el contexto hace fallar todo el lote en vLLM: se devuelve
+        # como respuesta vacía (cuenta como fallo del modelo) y el resto del lote sigue
+        lens = [len(self.tok.encode(p, add_special_tokens=False)) for p in prompts]
+        fits = [n < self.max_model_len for n in lens]
         sps = [
             SamplingParams(
-                temperature=r.temperature, top_p=r.top_p, seed=r.seed, max_tokens=r.max_tokens, stop=r.stop
+                temperature=r.temperature,
+                top_p=r.top_p,
+                seed=r.seed,
+                max_tokens=r.max_tokens,
+                stop=r.stop,
+                ignore_eos=r.ignore_eos,
             )
             for r in reqs
         ]
-        outs = self.llm.generate([self._prompt(r) for r in reqs], sps)
+        idx = [i for i, ok in enumerate(fits) if ok]
+        outs = self.llm.generate([prompts[i] for i in idx], [sps[i] for i in idx]) if idx else []
         dt = (time.time() - t0) / max(1, len(reqs))
-        res = []
-        for o in outs:
+        res = [GenResult(text="", in_tokens=n, out_tokens=0, finish_reason="too_long") for n in lens]
+        for i, o in zip(idx, outs, strict=True):
             c = o.outputs[0]
-            res.append(
-                GenResult(
-                    text=c.text,
-                    in_tokens=len(o.prompt_token_ids),
-                    out_tokens=len(c.token_ids),
-                    finish_reason=c.finish_reason or "stop",
-                    latency_s=dt,
-                )
+            res[i] = GenResult(
+                text=c.text,
+                in_tokens=len(o.prompt_token_ids),
+                out_tokens=len(c.token_ids),
+                finish_reason=c.finish_reason or "stop",
+                latency_s=dt,
             )
         return res
 
@@ -111,11 +136,13 @@ class MockBackend:
         out = []
         for r in reqs:
             d = float(r.meta.get("difficulty", 0.5))
-            need = self.verbosity * (0.5 + d) * (3.0 if r.enable_thinking else 1.0)
+            # con prefix es la continuación del budget forcing: solo falta la respuesta
+            thinks = bool(r.enable_thinking) and not r.prefix
+            need = self.verbosity * (0.5 + d) * (3.0 if thinks else 1.0)
             used = int(min(r.max_tokens, need * (0.8 + 0.4 * self._u(r, "len"))))
             frac = min(1.0, r.max_tokens / need)
             p = max(0.02, min(0.98, 0.5 + 3.0 * (self.skill - d))) * (0.35 + 0.65 * frac)
-            if r.enable_thinking:
+            if thinks:
                 p = min(0.99, p + 0.12)
             ok = self._u(r, "ok") < p
             ans = str(r.meta.get("answer", "A")) if ok else str(r.meta.get("wrong", "Z"))
@@ -124,7 +151,7 @@ class MockBackend:
                     text=f"Final answer: {ans}",
                     in_tokens=sum(len(m["content"]) // 4 for m in r.messages),
                     out_tokens=used,
-                    reasoning_tokens=used if r.enable_thinking else 0,
+                    reasoning_tokens=used if thinks else 0,
                     finish_reason="length" if used >= r.max_tokens else "stop",
                     latency_s=used / 80.0,
                 )

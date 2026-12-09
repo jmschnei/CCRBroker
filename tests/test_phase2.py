@@ -165,6 +165,158 @@ def test_pilot_judge_audit():
         assert "GPU-horas" in P2.render_report_md(rep, g)
 
 
+def test_prepare_then_parallel_pilot_per_model():
+    """`prepare` fija consultas y rejilla completa; cada `pilot --models m` solo escribe su shard."""
+    import yaml
+
+    from generate import run_phase2 as RP
+    from routedata.schema import load_table, save_table
+
+    mmlu = pd.DataFrame(
+        {
+            "question": [f"q{i}?" for i in range(12)],
+            "options": [["a", "b"]] * 12,
+            "answer": ["B"] * 12,
+            "category": ["x"] * 12,
+        }
+    )
+    arena = pd.DataFrame({"turns": [[{"content": f"write {i}"}] for i in range(4)], "cluster": ["c"] * 4})
+    q = pd.concat(
+        [
+            BQ.normalize(mmlu, "mmlu_pro", BQ.SOURCES["mmlu_pro"]),
+            BQ.normalize(arena, "arena_hard", BQ.SOURCES["arena_hard"]),
+        ],
+        ignore_index=True,
+    )
+    assert validate(q, "queries") == [] and json.loads(q.meta.iloc[-1])["task_type"] == "open"
+    with tempfile.TemporaryDirectory() as d:
+        pool = {
+            "gpu": {"type": "H100", "usd_per_hour": 3.49, "price_date": "x"},
+            "models": {
+                "a": {"revision": "r", "thinking": True},
+                "b": {"revision": "r", "thinking": False},
+            },
+        }
+        cfg = {"n_pilot": 10, "efforts": ["nothink", "think_low"], "budgets_tokens": [100, None], "seed": 0}
+        for name, obj in (("pool.yaml", pool), ("cfg.yaml", cfg)):
+            yaml.safe_dump(obj, open(os.path.join(d, name), "w"))
+        save_table(q, os.path.join(d, "src", "queries"))
+        out = os.path.join(d, "run")
+        common = ["--pool", f"{d}/pool.yaml", "--cfg", f"{d}/cfg.yaml", "--queries", f"{d}/src", "--out", out]
+        RP.main(["prepare", *common])
+        full = load_table(os.path.join(out, "configs"))
+        assert sorted(full.groupby("model").size().to_dict().items()) == [("a", 3), ("b", 2)]
+        for m in ("b", "a"):
+            RP.main(["pilot", *common, "--backend", "mock", "--models", m])
+        assert len(load_table(os.path.join(out, "configs"))) == len(full)  # no se sobrescribe
+        r = CR.load_responses(out)
+        assert len(r) == 10 * len(full) and r.query_id.nunique() == 10
+        assert sorted(f for f in os.listdir(out) if f.startswith("responses_")) == [
+            "responses_a.jsonl",
+            "responses_b.jsonl",
+        ]
+        import subprocess
+        import sys
+
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        bd = subprocess.run(
+            [sys.executable, os.path.join(root, "scripts/pilot_breakdown.py"), out, "think_low"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        assert "a|think_low|def" in bd and "mmlu_pro" in bd
+        before = CR.load_responses(out)
+        RP.main(["rescore", "--run-dir", out])
+        RP.main(["rescore", "--run-dir", out])  # idempotente: siempre parte de la copia .bak
+        after = CR.load_responses(out)
+        assert len(after) == len(before) and os.path.exists(os.path.join(out, "responses_a.jsonl.bak"))
+        assert after.correct.fillna(-1).tolist() == before.correct.fillna(-1).tolist()
+        bak = os.path.join(out, "responses_a.jsonl.bak")
+        rows = [json.loads(x) for x in open(bak)]
+        i = next(k for k, x in enumerate(rows) if x["label_source"] == "verifier")
+        rows[i]["correct"] = 1.0 - rows[i]["correct"]  # simula una etiqueta que cambia
+        open(bak, "w").writelines(json.dumps(x) + "\n" for x in rows)
+        diff = subprocess.run(
+            [sys.executable, os.path.join(root, "scripts/pilot_label_diff.py"), out],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        assert rows[i]["config_id"] in diff and "extraído:" in diff
+
+
+def test_math_verifier_reads_thinking_style_answers():
+    """Qwen3 con thinking cierra con «**Final Answer**» y \\boxed{...} en otra línea."""
+    from generate.verifiers import extract_letter, verify_math
+
+    ok = [
+        ("razono...\n\n**Final Answer**\n\\[\n\\boxed{12}\n\\]", "12"),
+        ("**Final Answer:** $\\boxed{\\frac{1}{2}}$", "\\frac{1}{2}"),
+        ("Final answer: \\dfrac{1}{2}", "\\frac12"),
+        ("Final answer: 0.5", "\\frac{1}{2}"),
+        ("Final answer: \\left( 3, \\frac{\\pi}{2} \\right)", "\\left( 3, \\frac{\\pi}{2} \\right)"),
+        ("Final answer: 10,080", "10080"),
+        ("Final answer: 90^\\circ", "90"),
+        ("the answer is \\boxed{-\\frac{2}{3}}", "-\\frac{2}{3}"),
+    ]
+    for text, gold in ok:
+        assert verify_math(text, gold) == 1.0, (text, gold)
+    assert verify_math("Final answer: 7", "8") == 0.0
+    assert verify_math("Final answer: \\boxed{\\frac{1}{3}}", "\\frac{1}{2}") == 0.0
+    assert extract_letter("**Final Answer**\n\\boxed{D}") == "D"
+    assert extract_letter("**Final Answer:** (C)") == "C"
+    # Qwen2.5-Coder: delimitadores \\( \\) y unidades en la referencia
+    assert verify_math("Final answer: \\( 32 \\)", "32") == 1.0
+    assert verify_math("Final answer: \\(\\frac{13}{18}\\)", "\\frac{13}{18}") == 1.0
+    assert verify_math("Final answer: 5.4", "5.4 \\text{ cents}") == 1.0
+    assert verify_math("Final answer: \\(\\sqrt{2}\\)", "2") == 0.0
+
+
+def test_budget_hard_cap_and_efforts_by_model():
+    """Con presupuesto y sin thinking, max_tokens = ceil(1.1 × presupuesto); `efforts` por modelo."""
+    from generate.backends import GenResult
+
+    class Rec:
+        def __init__(self):
+            self.max_tokens = []
+
+        def generate(self, reqs):
+            self.max_tokens += [r.max_tokens for r in reqs]
+            return [GenResult(text="Final answer: A", in_tokens=3, out_tokens=5) for _ in reqs]
+
+    grid = CR.build_config_grid(
+        {
+            "m": {"revision": "r", "price_in": 0, "price_out": 0, "thinking": True},
+            "d": {"revision": "r", "price_in": 0, "price_out": 0, "thinking": True, "efforts": ["think_low"]},
+        },
+        budgets=(100, None),
+        efforts=("nothink", "think_low"),
+    )
+    assert sorted(grid.config_id) == ["d|think_low|def", "m|nothink|100", "m|nothink|def", "m|think_low|def"]
+    q = pd.DataFrame(
+        {
+            "query_id": ["q1"],
+            "text": ["2+2?"],
+            "options": [""],
+            "answer": ["4"],
+            "meta": ['{"task_type": "math"}'],
+        }
+    )
+    for cap, expected in ((1.1, 110), (None, 4096)):
+        rec = Rec()
+        with tempfile.TemporaryDirectory() as d:
+            CR.run(
+                q,
+                grid[grid.config_id == "m|nothink|100"],
+                lambda m, r, rec=rec: rec,
+                d,
+                budget_cap=cap,
+                log=lambda *_: None,
+            )
+        assert rec.max_tokens == [expected]
+
+
 if __name__ == "__main__":
     for t in (
         test_build_queries,
@@ -175,3 +327,21 @@ if __name__ == "__main__":
     ):
         t()
         print("OK ", t.__name__)
+
+
+def test_drop_duplicates_across_compares_text_not_per_source_ids():
+    """cluster_id de normalize se numera por fuente: no debe descartar consultas distintas."""
+    import pandas as pd
+
+    from generate import build_queries as BQ
+    from routedata.splits import dedup_groups
+
+    parts = []
+    for name, n in (("a", 50), ("b", 20), ("c", 10)):
+        t = [f"{name} question {i}" for i in range(n)]
+        parts.append(pd.DataFrame(dict(text=t, source_dataset=name, cluster_id=dedup_groups(t))))
+    dup = pd.DataFrame(dict(text=["A   Question 3"], source_dataset="c", cluster_id=[0]))
+    q = BQ.drop_duplicates_across(pd.concat(parts + [dup], ignore_index=True))
+    assert len(q) == 80
+    assert q.source_dataset.value_counts().to_dict() == {"a": 50, "b": 20, "c": 10}
+    assert q.cluster_id.is_unique
