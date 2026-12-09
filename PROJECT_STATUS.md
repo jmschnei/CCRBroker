@@ -1,7 +1,7 @@
 # Estado del Proyecto: Routedata
 
 **Fecha de verificación:** 2026-12-08
-**Estado:** ✅ Ingestión validada, evaluación local de Fase 1 ejecutada y 5 routers publicados de LLMRouterBench reproducidos con 5 semillas (cluster Pegasus). ✅ Fase 0 medida para los 9 modelos del pool. ✅ RouterArena `sub_10` con el evaluador oficial para los 7 modelos de 1 GPU como routers de un solo modelo. ✅ Routers comparados con puntos de referencia en su mismo escenario. Pendiente: los 2 modelos grandes en RouterArena.
+**Estado:** ✅ Ingestión validada, evaluación local de Fase 1 ejecutada y 5 routers publicados de LLMRouterBench reproducidos con 5 semillas (cluster Pegasus). ✅ Fase 0 medida para los 9 modelos del pool. ✅ RouterArena `sub_10` con el evaluador oficial para los 9 modelos del pool como routers de un solo modelo. ✅ Routers comparados con puntos de referencia en su mismo escenario. En curso: piloto de la Fase 2.
 
 ## Resumen
 
@@ -68,23 +68,26 @@ Mismo escenario, split 70/30 y métrica que cada router; media ± desviación so
 
 ## Fase 1 · RouterArena `sub_10` (evaluador oficial)
 
-Cada modelo de 1 GPU del pool, evaluado como router que siempre lo elige. Evaluador oficial de RouterArena (commit `18383b4`), 809 preguntas, sin llamadas a APIs externas. Generación con vLLM en el cluster: temperatura 0, hasta 4096 tokens de salida, thinking desactivado donde el modelo lo permite. Coste con la tabla de precios locales de RouterArena (parámetros activos, 16 bits), no con los precios de la Fase 0.
+Cada modelo del pool, evaluado como router que siempre lo elige. Evaluador oficial de RouterArena (commit `18383b4`), 809 preguntas, sin llamadas a APIs externas. Generación con vLLM en el cluster: temperatura 0, hasta 4096 tokens de salida, thinking desactivado donde el modelo lo permite. Coste con la tabla de precios locales de RouterArena (parámetros activos, 16 bits), no con los precios de la Fase 0.
 
 | Modelo | Exactitud | USD / 1000 consultas | Arena score | Opt.Sel |
 |---|---|---|---|---|
-| Qwen/Qwen3-8B | 58,4 % | 0,081 | 0,595 | 0,189 |
-| zai-org/GLM-Z1-9B-0414 | 57,4 % | 0,410 | 0,574 | 0,047 |
-| google/gemma-2-9b-it | 50,0 % | 0,069 | 0,516 | 0,170 |
-| Qwen/Qwen2.5-Coder-7B-Instruct | 48,3 % | 0,077 | 0,499 | 0,225 |
-| deepseek-ai/DeepSeek-R1-0528-Qwen3-8B | 46,7 % | 1,181 | 0,468 | 0,013 |
-| meta-llama/Llama-3.1-8B-Instruct | 41,5 % | 0,114 | 0,431 | 0,049 |
-| Qwen/Qwen3-0.6B | 26,3 % | 0,043 | 0,280 | 0,307 |
+| Qwen/Qwen3-235B-A22B-Instruct-2507 | 72,0 % | 0,127 | 0,717 | 0,096 |
+| meta-llama/Llama-3.1-70B-Instruct | 62,8 % | 0,186 | 0,630 | 0,017 |
+| Qwen/Qwen3-8B | 58,4 % | 0,081 | 0,595 | 0,169 |
+| zai-org/GLM-Z1-9B-0414 | 57,4 % | 0,410 | 0,574 | 0,020 |
+| google/gemma-2-9b-it | 50,0 % | 0,069 | 0,516 | 0,159 |
+| Qwen/Qwen2.5-Coder-7B-Instruct | 48,3 % | 0,077 | 0,499 | 0,206 |
+| deepseek-ai/DeepSeek-R1-0528-Qwen3-8B | 46,7 % | 1,181 | 0,468 | 0,002 |
+| meta-llama/Llama-3.1-8B-Instruct | 41,5 % | 0,114 | 0,431 | 0,046 |
+| Qwen/Qwen3-0.6B | 26,3 % | 0,043 | 0,280 | 0,287 |
 
-- Mejor modelo único: Qwen3-8B, que además es de los más baratos. GLM-Z1 casi lo iguala, pero cuesta 5 veces más.
-- Margen para un router: en 613 de las 809 preguntas (75,8 %) al menos un modelo del pool acierta del todo, frente al 58,4 % del mejor modelo único. Un router puede ganar hasta ~17 puntos.
-- Los dos modelos de razonamiento (DeepSeek-R1-Qwen3-8B y GLM-Z1) son los más caros porque generan muchos más tokens. DeepSeek-R1 queda por debajo de Qwen3-8B, su modelo base, con 15 veces su coste. Probable causa, sin comprobar: razonamientos cortados por el límite de 4096 tokens.
-- Opt.Sel: fracción de las 613 preguntas en las que el modelo es el más barato de los que aciertan. Qwen3-0.6B tiene el valor más alto porque es el más barato cuando acierta.
-- Faltan Llama-3.1-70B y Qwen3-235B-A22B (`MODELS=large ./slurm/arena/submit.sh generate`). Resultados en el cluster (`outputs/routerarena/vllm/`, fuera de git).
+- Mejor modelo único: Qwen3-235B-A22B, 13,6 puntos por encima de Qwen3-8B (el mejor de 1 GPU) y 9 por encima de Llama-3.1-70B.
+- Coste: con la tabla de RouterArena, que cobra por parámetros activos, Qwen3-235B (22B activos) sale más barato que Llama-3.1-70B. Con los precios medidos en la Fase 0 es al revés: 1,58 frente a 0,75 USD por millón de tokens de salida, porque necesita 8 GPU en lugar de 4. Las dos escalas de coste no son intercambiables.
+- Margen para un router: en 656 de las 809 preguntas (81,1 %) al menos un modelo del pool acierta del todo, frente al 72,0 % del mejor modelo único. Un router puede ganar hasta ~9 puntos de exactitud o, con exactitud similar, ahorrar coste enviando a los modelos pequeños las preguntas que ya aciertan. Con solo los 7 modelos de 1 GPU el techo era 613 preguntas (75,8 %).
+- Los dos modelos de razonamiento (DeepSeek-R1-Qwen3-8B y GLM-Z1) son los más caros porque generan muchos más tokens. DeepSeek-R1 queda por debajo de Qwen3-8B, su modelo base, con 15 veces su coste: 124 de sus 809 respuestas se cortan en el límite de 4096 tokens (GLM-Z1: 62).
+- Opt.Sel: fracción de las 656 preguntas en las que el modelo es el más barato de los que aciertan. Qwen3-0.6B tiene el valor más alto porque es el más barato cuando acierta. Al añadir los modelos grandes los valores de los pequeños bajan ligeramente porque cambia el conjunto de preguntas.
+- Resultados en el cluster (`outputs/routerarena/vllm/`, fuera de git).
 
 ## Fase 0 · Infraestructura
 
@@ -175,7 +178,8 @@ Agentes disponibles: `random`, `cost`, `quality`, `latency`, `hybrid` y `heurist
 - [x] Comparar los routers reproducidos con puntos de referencia en el mismo escenario (2026-12-08).
 - [x] Medir en Fase 0 los dos modelos multi-GPU (Llama-3.1-70B, Qwen3-235B-A22B) (2026-12-08).
 - [x] Generar resultados para los candidatos y evaluar calidad en RouterArena `sub_10` sin entrenar ni ajustar con su contenido (7 modelos de 1 GPU, 2026-12-08).
-- [ ] RouterArena `sub_10` para Llama-3.1-70B y Qwen3-235B-A22B, y evaluar routers (no solo modelos únicos).
+- [x] RouterArena `sub_10` para Llama-3.1-70B y Qwen3-235B-A22B (2026-12-09).
+- [ ] Evaluar routers (no solo modelos únicos) en RouterArena `sub_10`.
 - [ ] Validar agentes con datos reales y documentar métricas.
 - [ ] Completar flujos de generación/evaluación de Fases 2–5 y comprobar sus criterios de paso.
 

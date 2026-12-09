@@ -39,6 +39,8 @@ TORCH_VERSION="${TORCH_VERSION:-2.15.0}"
 
 # --- Cachés fuera de $HOME (todo en netscratch) -----------------------------------------
 export HF_HOME="${HF_HOME:-$SCRATCH/.cache/huggingface}"
+# Python en UTF-8 aunque el contenedor no tenga locale (los informes llevan ✅, ≈)
+export PYTHONUTF8=1 PYTHONIOENCODING=utf-8
 export UV_CACHE_DIR="${UV_CACHE_DIR:-$SCRATCH/.cache/uv}"
 export UV_PYTHON_INSTALL_DIR="${UV_PYTHON_INSTALL_DIR:-$SCRATCH/.local/share/uv/python}"
 TOOLS_BIN="$SCRATCH/.local/bin"

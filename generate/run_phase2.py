@@ -202,7 +202,7 @@ def main(argv=None):
         big = [m for m, s in pool["models"].items() if s.get("size_b", 0) >= 30]
         g = P2.gates(rep, jm, big_models=big, **cfg.get("gates", {}))
         md = P2.render_report_md(rep, g)
-        open(os.path.join(a.run_dir, "REPORT.md"), "w").write(md)
+        open(os.path.join(a.run_dir, "REPORT.md"), "w", encoding="utf-8").write(md)
         print(md)
 
 
