@@ -6,7 +6,7 @@
 #   ./slurm/phase2/submit.sh report      # CPU: REPORT.md con acierto, tokens, cumplimiento y coste proyectado
 #
 # Variables: MODELS=small|large|all|"org/a org/b" (por defecto all)   DEPENDENCY=afterok:<jobid>
-#            PARTITION_VLLM (lista de config.sh, sin Blackwell)
+#            PARTITION_VLLM (lista de config.sh, sin Blackwell)   REPORT_MEM (32G: enroot descomprime la imagen en memoria)
 #            RUN_DIR (data/pilot)   QUERIES_DIR (data/queries_pilot)   PILOT_CFG (configs/configroute_pilot.yaml)
 # Requiere el entorno de vLLM y los modelos de la Fase 0 (./slurm/phase0/submit.sh setup).
 set -euo pipefail
@@ -37,7 +37,7 @@ generate)
     ;;
 report)
     sbatch --parsable --export=ALL --job-name=p2-report --partition="$PARTITION_CPU" \
-        --nodes=1 --ntasks=1 --cpus-per-task=4 --mem=16G --time=01:00:00 ${dep[@]+"${dep[@]}"} \
+        --nodes=1 --ntasks=1 --cpus-per-task=4 --mem="${REPORT_MEM:-32G}" --time=01:00:00 ${dep[@]+"${dep[@]}"} \
         slurm/phase2/job.sbatch report
     ;;
 *)
