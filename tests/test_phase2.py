@@ -103,8 +103,8 @@ def test_multilingual():
         "mmlu_pro",
         BQ.SOURCES["mmlu_pro"],
     )
-    good = (
-        lambda p: "¿Cuánto es 12 más 5?" if "12" in p else ("16" if "16" in p else "17" if "17" in p else "x")
+    good = lambda p: (
+        "¿Cuánto es 12 más 5?" if "12" in p else ("16" if "16" in p else "17" if "17" in p else "x")
     )
     t, ctrl = ML.translate_queries(q, "es", good, back_fn=lambda p: "What is 12 plus 5?")
     assert t.language[0] == "es" and not ctrl.needs_review[0] and t.answer[0] == "B"
@@ -244,6 +244,16 @@ def test_prepare_then_parallel_pilot_per_model():
             check=True,
         ).stdout
         assert rows[i]["config_id"] in diff and "extraído:" in diff
+        # forget + pilot: solo se regeneran las configuraciones olvidadas
+        n_before = len(CR.load_responses(out))
+        RP.main(["forget", "--run-dir", out, "--match", "|nothink|100"])
+        left = CR.load_responses(out)
+        assert not left.config_id.str.contains("|nothink|100", regex=False).any()
+        assert os.path.exists(os.path.join(out, "responses_a.jsonl.forgotten"))
+        assert not any("|nothink|100" in json.loads(x)["config_id"] for x in open(bak))
+        RP.main(["pilot", *common, "--backend", "mock"])
+        again = CR.load_responses(out)
+        assert len(again) == n_before and again.duplicated(["query_id", "config_id"]).sum() == 0
 
 
 def test_math_verifier_reads_thinking_style_answers():

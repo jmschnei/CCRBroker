@@ -64,6 +64,31 @@ def test_nothink_uses_caller_cap():
     assert g.text == "Final answer: A"
 
 
+def test_nothink_cut_forces_final_answer():
+    """Corte duro sin thinking: se continúa con «Final answer:» y hasta force_tokens tokens."""
+    be = Scripted(
+        [
+            [GenResult("Let me compute 2+2, which", 10, 110, finish_reason="length")] * 2,
+            [GenResult(" 4", 0, 2, finish_reason="stop")],
+        ]
+    )
+    g, h = EF.run_with_effort(
+        be, [_req(), _req()], EF.EFFORTS["nothink"], force_tokens=32, force_mask=[True, False]
+    )
+    (cont,) = be.seen[1]  # solo la petición con máscara True
+    assert (
+        cont.prefix.endswith("which" + EF.FORCE_ANSWER)
+        and cont.max_tokens == 32
+        and cont.enable_thinking is False
+    )
+    assert g.text.endswith("Final answer: 4") and g.out_tokens == 112 and g.finish_reason == "forced"
+    assert h.finish_reason == "length" and h.out_tokens == 110
+    # sin force_tokens no hay segunda pasada
+    be = Scripted([[GenResult("cut", 10, 110, finish_reason="length")]])
+    (g,) = EF.run_with_effort(be, [_req()], EF.EFFORTS["nothink"])
+    assert len(be.seen) == 1 and g.finish_reason == "length"
+
+
 class _Tok:
     def __init__(self, gen_prompt):
         self.gen_prompt = gen_prompt

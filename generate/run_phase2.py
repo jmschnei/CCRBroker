@@ -112,6 +112,28 @@ def _rescore(run_dir):
         print(f"{f}: {len(rows)} respuestas, {changed} etiquetas cambiadas")
 
 
+def _forget(run_dir, patterns):
+    """Quita de los shards (y de sus copias .bak de `rescore`) las respuestas de las configuraciones
+    cuyo config_id contiene alguno de `patterns`, para que `pilot` las regenere. Lo quitado se
+    guarda en responses_*.jsonl.forgotten."""
+    for f in sorted(os.listdir(run_dir)):
+        if not (f.startswith("responses_") and (f.endswith(".jsonl") or f.endswith(".jsonl.bak"))):
+            continue
+        path = os.path.join(run_dir, f)
+        lines = [x for x in open(path, encoding="utf-8") if x.strip()]
+        hit = [any(p in json.loads(x)["config_id"] for p in patterns) for x in lines]
+        if not any(hit):
+            continue
+        if f.endswith(".jsonl"):
+            with open(path + ".forgotten", "a", encoding="utf-8") as fh:
+                fh.writelines(x for x, h in zip(lines, hit, strict=True) if h)
+        keep = [x for x, h in zip(lines, hit, strict=True) if not h]
+        with open(path + ".tmp", "w", encoding="utf-8") as fh:
+            fh.writelines(keep)
+        os.replace(path + ".tmp", path)
+        print(f"{f}: {sum(hit)} respuestas quitadas, {len(keep)} se conservan")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -123,6 +145,7 @@ def main(argv=None):
         "audit-export",
         "audit-import",
         "rescore",
+        "forget",
         "report",
     ):
         p = sub.add_parser(name)
@@ -136,6 +159,7 @@ def main(argv=None):
             "--open-ended",
             "--models",
             "--backend",
+            "--match",
         ):
             p.add_argument(a)
         p.add_argument("--n", type=int)
@@ -183,6 +207,7 @@ def main(argv=None):
             seed=cfg.get("seed", 0),
             write_tables=not prepared,
             budget_cap=cfg.get("budget_hard_cap", 1.1),
+            force_tokens=int(cfg.get("budget_force_tokens") or 0),
         )
         print("piloto completado en", a.out, "(precios en 0: derívalos con `report` tras medir tok/s)")
 
@@ -220,6 +245,13 @@ def main(argv=None):
     elif a.cmd == "rescore":
         _rescore(a.run_dir)
 
+    elif a.cmd == "forget":
+        if not a.match:
+            raise SystemExit(
+                "--match: subcadenas de config_id separadas por comas, p. ej. '|nothink|100,|nothink|500'"
+            )
+        _forget(a.run_dir, [m for m in a.match.split(",") if m])
+
     elif a.cmd == "report":
         pool = _pool(a.pool)
         q = load_table(os.path.join(a.run_dir, "queries"))
@@ -237,6 +269,8 @@ def main(argv=None):
             n_full=a.n_full or cfg.get("n_full_target", 8000),
             tp_by_model=tp,
             gpu_usd_hr=pool["gpu"]["usd_per_hour"],
+            budget_cap=cfg.get("budget_hard_cap", 1.1),
+            force_tokens=int(cfg.get("budget_force_tokens") or 0),
         )
         jm = (
             json.load(open(os.path.join(a.run_dir, "judge_vs_human.json")))

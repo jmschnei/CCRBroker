@@ -95,11 +95,14 @@ def run(
     log=print,
     write_tables: bool = True,
     budget_cap: float | None = 1.1,
+    force_tokens: int = 0,
 ):
     """backend_factory(model, revision) -> Backend. Reanuda saltando (query, config, run) ya hechos.
     write_tables=False: las tablas queries/configs ya están en out_dir (trabajos paralelos por modelo).
     budget_cap: con presupuesto de longitud y sin thinking, max_tokens = ceil(budget_cap × presupuesto)
-    (corte duro; el presupuesto también va en el prompt). None: solo en el prompt, sin cortar."""
+    (corte duro; el presupuesto también va en el prompt). None: solo en el prompt, sin cortar.
+    force_tokens: con corte duro, a una respuesta cortada se le añade «Final answer:» y hasta
+    force_tokens tokens más (solo en tareas con verificador de respuesta final: mc, math, exact)."""
     os.makedirs(out_dir, exist_ok=True)
     if write_tables:
         save_table(queries, os.path.join(out_dir, "queries"))
@@ -120,7 +123,7 @@ def run(
                 ]
                 for i in range(0, len(rows), batch):
                     chunk = rows[i : i + batch]
-                    reqs = []
+                    reqs, force = [], 0
                     for r in chunk:
                         b = None if np.isnan(cfg["budget"]) else int(cfg["budget"])
                         msgs, ttype = build_messages(r, budget=b)
@@ -135,9 +138,12 @@ def run(
                         mt = eff.answer_reserve
                         if b is not None and budget_cap is not None and not eff.enable_thinking:
                             mt = min(mt, int(np.ceil(round(budget_cap * b, 6))))
+                            force = force_tokens
                         reqs.append(GenRequest(messages=msgs, max_tokens=mt, seed=seed, meta=meta))
                     _t0 = time.time()
-                    res = run_with_effort(backend, reqs, eff)
+                    # «Final answer:» solo tiene sentido donde el verificador lo busca
+                    fm = [build_messages(r)[1] in ("mc", "math", "exact") for r in chunk]
+                    res = run_with_effort(backend, reqs, eff, force_tokens=force, force_mask=fm)
                     for r, g in zip(chunk, res, strict=False):
                         _, ttype = build_messages(r)
                         _m = r.get("meta")

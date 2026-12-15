@@ -28,9 +28,13 @@ def analyze_pilot(
     tp_by_model: dict | None = None,
     gpu_usd_hr: float = 1.8,
     util: float = 0.6,
+    budget_cap: float | None = 1.1,
+    force_tokens: int = 0,
 ):
     """Por configuración: acierto, tokens, truncados, cumplimiento de longitud, tok/s agregado y
-    proyección de GPU-horas/USD a `n_full` consultas. `tp_by_model`: nº de GPUs por modelo."""
+    proyección de GPU-horas/USD a `n_full` consultas. `tp_by_model`: nº de GPUs por modelo.
+    `forced`: fracción con respuesta final forzada tras el corte. El cumplimiento admite
+    1,1 × presupuesto (o el corte duro) más los `force_tokens` de la respuesta forzada."""
     r = responses.merge(configs[["config_id", "model", "effort", "budget"]], on="config_id")
     tp_by_model = tp_by_model or {}
     rows = []
@@ -39,6 +43,7 @@ def analyze_pilot(
         lat = g["latency_s"].sum()
         gpus = tp_by_model.get(g["model"].iloc[0], 1)
         sec_per_q = g["latency_s"].mean()
+        lim = np.ceil(round((budget_cap or 1.1) * b, 6)) + force_tokens if pd.notna(b) else np.nan
         rows.append(
             dict(
                 config_id=cid,
@@ -51,7 +56,8 @@ def analyze_pilot(
                 out_tokens_mean=float(g["out_tokens"].mean()),
                 out_tokens_p95=float(g["out_tokens"].quantile(0.95)),
                 truncated=float((g["finish_reason"] == "length").mean()),
-                compliance=float((g["out_tokens"] <= 1.1 * b).mean()) if pd.notna(b) else np.nan,
+                forced=float((g["finish_reason"] == "forced").mean()),
+                compliance=float((g["out_tokens"] <= lim).mean()) if pd.notna(b) else np.nan,
                 decode_tps_agg=float(g["out_tokens"].sum() / lat) if lat > 0 else np.nan,
                 gpu_hours_full=float(sec_per_q * n_full * gpus / util / 3600),
             )

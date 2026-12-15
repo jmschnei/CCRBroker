@@ -11,6 +11,10 @@ budgets_tokens: [100, 500, null]
 # sigue en el prompt. El piloto de 2026-12-09 mostró que solo con el prompt los modelos grandes lo
 # cumplían en un 38-81 %. null: solo en el prompt
 budget_hard_cap: 1.1
+# si el corte deja la respuesta a medias (sin thinking, tareas mc/math), se continúa con
+# «Final answer:» y hasta 32 tokens más: el piloto 2 mostró que sin esto el corte duro hundía el
+# acierto (Qwen3-235B con 100 tokens: 0,31). 0: sin forzar
+budget_force_tokens: 32
 # pool sin Llama-3.1-70B: en el piloto de 2026-12-09 Qwen3-8B sin thinking lo superó
 # (0,70 frente a 0,62) con ~1/7 de su coste proyectado
 models:

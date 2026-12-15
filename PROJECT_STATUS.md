@@ -118,6 +118,15 @@ Cada modelo del pool, evaluado como router que siempre lo elige. Evaluador ofici
   - Fuera Llama-3.1-70B y las configuraciones `nothink` de DeepSeek-R1 (`efforts_by_model`). Quedan 33 configuraciones de 8 modelos.
   - Repetir el piloto en un `RUN_DIR` nuevo: las configuraciones con presupuesto cambian con el corte duro, y así se usa la muestra completa de 1000 consultas.
 
+## Fase 2 · Piloto 2 (2026-12-11, `data/pilot2`)
+
+33 configuraciones de 8 modelos, 1000 consultas (muestra completa; el 30 % de Arena-Hard queda para el juez), verificador corregido y presupuesto con corte duro de 1,1 ×.
+
+- **La proyección se confirma con el tiempo real.** A 8000 consultas: ≈ 38 GPU-horas, ≈ 132 USD (sin jueces). Los 8 trabajos del piloto usaron ≈ 4,6 GPU-horas para 1000 consultas (7 modelos de 1 GPU ≈ 2,1 h y Qwen3-235B 19 min × 8 GPU ≈ 2,5 h); × 8 son ≈ 37.
+- **Configuraciones sin presupuesto, estables respecto al piloto 1** (otra mezcla de fuentes): `think_high` de DeepSeek-R1 0,791, GLM-Z1 0,780 y Qwen3-8B 0,763; Qwen3-235B sin límite 0,781. Qwen3-235B queda dominado: GLM-Z1 `think_high` iguala su acierto con 1,8 GPU-horas proyectadas frente a 14,6.
+- **El corte duro sin más hundía el acierto.** Con 100 tokens, Qwen3-235B baja de 0,796 (solo el prompt, piloto 1) a 0,310 y Qwen3-8B de 0,657 a 0,250, con un 44–77 % de respuestas cortadas: el corte se lleva la línea «Final answer» y la respuesta cuenta como fallo aunque el razonamiento fuera bueno. Con 500, Qwen3-235B baja de 0,823 a 0,604.
+- **Decisión (2026-12-15): forzar la respuesta final tras el corte** (opción A). Sin thinking y con presupuesto, si la respuesta se corta en 1,1 × presupuesto se continúa el mismo turno con «Final answer:» y hasta 32 tokens más (`budget_force_tokens`), solo en tareas con verificador de respuesta final (opción múltiple y MATH); código y tareas abiertas se quedan cortadas. El informe añade la columna `forced` y el cumplimiento admite esos 32 tokens. Pendiente: regenerar las 14 configuraciones con presupuesto de `data/pilot2` (`run_phase2 forget --match '|nothink|100,|nothink|500'` y `generate`).
+
 ## Fase 0 · Infraestructura
 
 - ✅ SHA de commit fijados para los 9 modelos del pool y los 3 jueces; verificados contra la API de Hugging Face el 2026-11-13 (`revision_checked_at`).

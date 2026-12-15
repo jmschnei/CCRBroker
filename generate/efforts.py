@@ -7,6 +7,10 @@ mediante *budget forcing*:
     respuesta. En ambos casos con hasta `answer_reserve` tokens más.
 La respuesta guardada es solo lo que sigue al último `</think>`; el razonamiento cuenta en
 out_tokens y (aproximado) en reasoning_tokens.
+
+Sin thinking y con presupuesto de longitud (corte duro), lo mismo para la respuesta: si se cortó
+y `force_tokens` > 0, se continúa el mismo turno con FORCE_ANSWER y hasta `force_tokens` tokens
+más, para que el modelo dé siempre una respuesta final (finish_reason 'forced').
 Es una aproximación operativa a 'esfuerzo' (los modelos propietarios lo exponen nativamente)."""
 
 from __future__ import annotations
@@ -25,14 +29,15 @@ class EffortSpec:
 
 
 EFFORTS = {
-    # nothink: tope amplio; la restricción de longitud va en el prompt («use at most k tokens»)
-    # y el cumplimiento se mide, no se impone cortando
+    # nothink: tope amplio sin presupuesto; con presupuesto, el llamador corta en él
+    # (configroute.run: budget_cap) y puede forzar la respuesta final (force_tokens)
     "nothink": EffortSpec("nothink", False, 0, 4096),
     "think_low": EffortSpec("think_low", True, 512, 1024),
     "think_mid": EffortSpec("think_mid", True, 2048, 1024),
     "think_high": EffortSpec("think_high", True, 8192, 1024),
 }
 END_THINK = "</think>"
+FORCE_ANSWER = "\n\nFinal answer:"
 CLOSE_THINK = "\n\nConsidering the limited time, I have to give the solution based on the thinking directly now.\n</think>\n\n"
 
 
@@ -55,11 +60,41 @@ def _final(full: str, in_tokens: int, out_tokens: int, finish: str, latency: flo
     )
 
 
-def run_with_effort(backend: Backend, reqs: list[GenRequest], spec: EffortSpec) -> list[GenResult]:
+def run_with_effort(
+    backend: Backend,
+    reqs: list[GenRequest],
+    spec: EffortSpec,
+    force_tokens: int = 0,
+    force_mask: list[bool] | None = None,
+) -> list[GenResult]:
+    """force_tokens/force_mask: solo sin thinking; force_mask[i] indica si la petición i admite
+    forzar la respuesta final (por defecto, todas)."""
     if not spec.enable_thinking:
-        # max_tokens lo fija el llamador
-        first = backend.generate([replace(r, enable_thinking=False) for r in reqs])
-        return [_final(g.text, g.in_tokens, g.out_tokens, g.finish_reason, g.latency_s) for g in first]
+        # max_tokens lo fija el llamador (con presupuesto, el corte duro)
+        reqs = [replace(r, enable_thinking=False) for r in reqs]
+        first = backend.generate(reqs)
+        out = [_final(g.text, g.in_tokens, g.out_tokens, g.finish_reason, g.latency_s) for g in first]
+        mask = force_mask if force_mask is not None else [True] * len(reqs)
+        redo = [
+            i for i, g in enumerate(first) if force_tokens > 0 and mask[i] and g.finish_reason == "length"
+        ]
+        if redo:
+            cont = [
+                replace(
+                    reqs[i], prefix=reqs[i].prefix + first[i].text + FORCE_ANSWER, max_tokens=force_tokens
+                )
+                for i in redo
+            ]
+            for i, g2 in zip(redo, backend.generate(cont), strict=True):
+                g1 = first[i]
+                out[i] = _final(
+                    g1.text + FORCE_ANSWER + g2.text,
+                    g1.in_tokens,
+                    g1.out_tokens + g2.out_tokens,
+                    "forced" if g2.finish_reason != "length" else "length",
+                    g1.latency_s + g2.latency_s,
+                )
+        return out
     first = backend.generate([replace(r, enable_thinking=True, max_tokens=spec.think_budget) for r in reqs])
     out = [_final(g.text, g.in_tokens, g.out_tokens, g.finish_reason, g.latency_s) for g in first]
     redo = [i for i, g in enumerate(first) if g.finish_reason == "length"]
