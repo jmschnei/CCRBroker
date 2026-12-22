@@ -27,9 +27,12 @@ models:
   - deepseek-ai/DeepSeek-R1-0528-Qwen3-8B
   - Qwen/Qwen3-235B-A22B-Instruct-2507
 # DeepSeek-R1 razona aunque se le cierre el bloque <think>: sus configuraciones nothink quedaron
-# dominadas por sus think_* (piloto de 2026-12-09), así que solo recibe niveles de thinking
+# dominadas por sus think_* (piloto de 2026-12-09), así que solo recibe niveles de thinking.
+# GLM-Z1 tampoco tiene modo sin thinking real: razona en el texto visible y, con presupuesto,
+# 308 de 382 respuestas forzadas se volvieron a cortar (piloto 2, nothink|500)
 efforts_by_model:
   deepseek-ai/DeepSeek-R1-0528-Qwen3-8B: [think_low, think_mid, think_high]
+  zai-org/GLM-Z1-9B-0414: [think_low, think_mid, think_high]
 batch: 256                   # peticiones por lote a vLLM (más alto = más throughput, checkpoints más espaciados)
 seed: 0
 judge_subsample: 0.2         # en el piloto, juzgar solo el 20 % de las tareas abiertas
