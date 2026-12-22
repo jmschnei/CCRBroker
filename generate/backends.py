@@ -52,18 +52,28 @@ class VLLMBackend:
         dtype: str = "bfloat16",
         max_model_len: int = 16384,
         always_thinks: bool = False,
+        use_chat: bool = False,
         **kw,
     ):
         from transformers import AutoConfig
         from vllm import LLM  # import perezoso
 
         self.name, self.revision = model, revision
+        # use_chat: la plantilla la aplica vLLM (LLM.chat) y no el tokenizador de HF. Necesario con
+        # tokenizer_mode='mistral' (Mistral-Small-3.2 no trae tokenizador de HF); no admite `prefix`
+        self.use_chat = use_chat
+        self.mistral = kw.get("tokenizer_mode") == "mistral"
         # modelos que razonan siempre (su plantilla ignora enable_thinking, p. ej. DeepSeek-R1,
         # GLM-Z1): sin thinking se fuerza un bloque de razonamiento vacío, como hace Qwen3
         self.always_thinks = always_thinks
         # vLLM se niega a arrancar si max_model_len supera el contexto del modelo
         # (p. ej. gemma-2-9b-it: 8192); se recorta al límite del modelo
-        limit = getattr(AutoConfig.from_pretrained(model, revision=revision), "max_position_embeddings", None)
+        try:
+            limit = getattr(
+                AutoConfig.from_pretrained(model, revision=revision), "max_position_embeddings", None
+            )
+        except Exception:  # p. ej. config_format='mistral' sin config.json de HF
+            limit = None
         if limit:
             max_model_len = min(max_model_len, int(limit))
         self.max_model_len = max_model_len
@@ -84,14 +94,24 @@ class VLLMBackend:
             text += ("" if text.rstrip().endswith("<think>") else "<think>\n") + "\n</think>\n\n"
         return text + r.prefix
 
+    def _chat_len(self, r: GenRequest) -> int:
+        # estimación (contenido + margen para las marcas de la plantilla): solo decide qué cabe
+        return sum(len(self.tok.encode(m["content"])) for m in r.messages) + 32 * len(r.messages)
+
     def generate(self, reqs):
         from vllm import SamplingParams
 
         t0 = time.time()
-        prompts = [self._prompt(r) for r in reqs]
+        if self.use_chat:
+            if any(r.prefix for r in reqs):
+                raise ValueError("use_chat no admite prefix (continuación del turno)")
+            prompts = None
+            lens = [self._chat_len(r) for r in reqs]
+        else:
+            prompts = [self._prompt(r) for r in reqs]
+            lens = [len(self.tok.encode(p, add_special_tokens=False)) for p in prompts]
         # un prompt que no cabe en el contexto hace fallar todo el lote en vLLM: se devuelve
         # como respuesta vacía (cuenta como fallo del modelo) y el resto del lote sigue
-        lens = [len(self.tok.encode(p, add_special_tokens=False)) for p in prompts]
         fits = [n < self.max_model_len for n in lens]
         sps = [
             SamplingParams(
@@ -105,7 +125,20 @@ class VLLMBackend:
             for r in reqs
         ]
         idx = [i for i, ok in enumerate(fits) if ok]
-        outs = self.llm.generate([prompts[i] for i in idx], [sps[i] for i in idx]) if idx else []
+        if not idx:
+            outs = []
+        elif self.use_chat:
+            ctk = None
+            if not self.mistral and reqs[idx[0]].enable_thinking is not None:
+                ctk = {"enable_thinking": reqs[idx[0]].enable_thinking}
+            outs = self.llm.chat(
+                [reqs[i].messages for i in idx],
+                [sps[i] for i in idx],
+                use_tqdm=False,
+                chat_template_kwargs=ctk,
+            )
+        else:
+            outs = self.llm.generate([prompts[i] for i in idx], [sps[i] for i in idx])
         dt = (time.time() - t0) / max(1, len(reqs))
         res = [GenResult(text="", in_tokens=n, out_tokens=0, finish_reason="too_long") for n in lens]
         for i, o in zip(idx, outs, strict=True):

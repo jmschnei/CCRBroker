@@ -15,8 +15,7 @@ import pandas as pd
 
 from routedata.stats import cohen_kappa
 
-from .backends import GenRequest
-from .judge import JUDGE_PROMPT, judge_vs_human, parse_score
+from .judge import judge_request, judge_vs_human, parse_score
 
 
 # ------------------------------------------------------------------ análisis del piloto
@@ -33,10 +32,12 @@ def analyze_pilot(
 ):
     """Por configuración: acierto, tokens, truncados, cumplimiento de longitud, tok/s agregado y
     proyección de GPU-horas/USD a `n_full` consultas. `tp_by_model`: nº de GPUs por modelo.
-    `forced`: fracción con respuesta final forzada tras el corte. El cumplimiento admite
+    `forced`: fracción con respuesta final forzada tras el corte. `judge_mean`/`judged`: media y
+    fracción de las respuestas etiquetadas por el juez (`acc` las mezcla con las del verificador). El cumplimiento admite
     1,1 × presupuesto (o el corte duro) más los `force_tokens` de la respuesta forzada."""
     r = responses.merge(configs[["config_id", "model", "effort", "budget"]], on="config_id")
     tp_by_model = tp_by_model or {}
+    jud = r["label_source"].eq("judge") if "label_source" in r else pd.Series(False, index=r.index)
     rows = []
     for cid, g in r.groupby("config_id", sort=False):
         b = g["budget"].iloc[0]
@@ -53,6 +54,11 @@ def analyze_pilot(
                 n=len(g),
                 acc=float(g["correct"].mean()),
                 labeled=float(g["correct"].notna().mean()),
+                # tareas abiertas puntuadas por el juez (media de jueces, 0-1) y su fracción
+                judge_mean=float(g.loc[jud.loc[g.index], "correct"].mean())
+                if jud.loc[g.index].any()
+                else np.nan,
+                judged=float(jud.loc[g.index].mean()),
                 out_tokens_mean=float(g["out_tokens"].mean()),
                 out_tokens_p95=float(g["out_tokens"].quantile(0.95)),
                 truncated=float((g["finish_reason"] == "length").mean()),
@@ -75,6 +81,7 @@ def gates(
     min_pearson=0.8,
     min_kappa=0.7,
     max_unlabeled=0.0,
+    judge_agreement: dict | None = None,
 ):
     """Puertas de paso de la Fase 2 (ver PLAN). Devuelve {criterio: (ok, detalle)}."""
     out = {}
@@ -88,6 +95,14 @@ def gates(
         bool((1 - report.labeled).max() <= max_unlabeled + 1e-9),
         "los no etiquetados pasan por juez" if (1 - report.labeled).max() > 0 else "ok",
     )
+    if judge_agreement and judge_agreement.get("min_kappa") is not None:
+        out["acuerdo_entre_jueces(κ_min_por_pares)"] = (
+            judge_agreement["min_kappa"] >= min_kappa,
+            {
+                f"{p['a'].split('/')[-1]}~{p['b'].split('/')[-1]}": round(p["kappa"], 2)
+                for p in judge_agreement["pairs"]
+            },
+        )
     if judge_metrics:
         out["juez_vs_humano"] = (
             judge_metrics["pearson"] >= min_pearson and judge_metrics["kappa"] >= min_kappa,
@@ -97,44 +112,98 @@ def gates(
 
 
 # ------------------------------------------------------------------ juez (capa de etiquetas superpuesta)
-def apply_judges(queries, responses, judge_backends, batch=64, seed=0):
+def judge_items(queries, responses, frac: float = 1.0, seed: int = 0):
+    """Respuestas pendientes de juez (label_source=='pending_judge') con su pregunta y referencia.
+    Con frac < 1 se muestrea por CONSULTA (todas las configuraciones de cada consulta elegida),
+    para que las configuraciones se comparen sobre las mismas preguntas."""
+    pend = responses[responses["label_source"] == "pending_judge"]
+    qids = np.array(sorted(pend["query_id"].unique()))
+    if frac < 1 and len(qids):
+        k = max(1, int(round(frac * len(qids))))
+        qids = np.random.default_rng(seed).choice(qids, size=k, replace=False)
+    pend = pend[pend["query_id"].isin(set(qids))]
+    return pend.merge(queries[["query_id", "text", "answer"]], on="query_id", how="left").reset_index(
+        drop=True
+    )
+
+
+def score_with_judge(items, backend, batch: int = 64, seed: int = 0) -> pd.DataFrame:
+    """Puntuación cruda de UN juez: query_id, config_id, run_id, judge, score (NaN si no la dio)."""
+    sc: list = []
+    for i in range(0, len(items), batch):
+        ch = items.iloc[i : i + batch]
+        res = backend.generate(
+            [
+                judge_request(t, a, x, seed)
+                for t, a, x in zip(ch["text"], ch["answer"], ch["response_text"], strict=True)
+            ]
+        )
+        sc += [parse_score(r.text) for r in res]
+    out = items[["query_id", "config_id", "run_id"]].copy()
+    out["judge"] = getattr(backend, "name", "judge")
+    out["score"] = [np.nan if s is None else s for s in sc]
+    return out
+
+
+def merge_judge_scores(raw: pd.DataFrame, thr: float = 0.5):
+    """Junta las puntuaciones crudas de varios jueces. Devuelve (capa de etiquetas, acuerdo).
+    Capa: correct = media de los jueces que puntuaron, judge_std, n_judges, label_source='judge'.
+    Acuerdo: por juez, fracción sin puntuación y media; por pareja, Pearson y κ de Cohen tras
+    binarizar en `thr`, sobre los ítems que ambos puntuaron; min_kappa es el peor par."""
+    key = ["query_id", "config_id", "run_id"]
+    wide = raw.pivot_table(index=key, columns="judge", values="score", aggfunc="first", dropna=False)
+    judges = list(wide.columns)
+    lab = wide.reset_index()[key].copy()
+    lab["correct"] = wide.mean(axis=1, skipna=True).values
+    lab["judge_std"] = wide.std(axis=1, ddof=0, skipna=True).values
+    lab["n_judges"] = wide.notna().sum(axis=1).values
+    lab["label_source"] = "judge"
+    lab = lab[lab["n_judges"] > 0].reset_index(drop=True)
+    per = {
+        j: {
+            "n": int(len(wide)),
+            "missing": float(wide[j].isna().mean()),
+            "mean_score": float(wide[j].mean()),
+        }
+        for j in judges
+    }
+    pairs = []
+    for i, a in enumerate(judges):
+        for b in judges[i + 1 :]:
+            m = wide[[a, b]].dropna()
+            x, y = m[a].values, m[b].values
+            pear = float(np.corrcoef(x, y)[0, 1]) if len(m) > 1 and x.std() > 0 and y.std() > 0 else np.nan
+            kap = float(cohen_kappa(x >= thr, y >= thr)) if len(m) else np.nan
+            pairs.append({"a": a, "b": b, "n": int(len(m)), "pearson": pear, "kappa": kap})
+    ks = [p["kappa"] for p in pairs if not np.isnan(p["kappa"])]
+    agree = {
+        "judges": per,
+        "pairs": pairs,
+        "min_kappa": float(min(ks)) if ks else None,
+        "threshold": thr,
+    }
+    return lab, agree
+
+
+def apply_judges(queries, responses, judge_backends, batch=64, seed=0, frac: float = 1.0):
     """Puntúa con un conjunto de jueces las respuestas con label_source=='pending_judge'.
     Devuelve una *capa de etiquetas* (no modifica los shards): columnas query_id, config_id, run_id,
-    correct (media de jueces), judge_std, label_source='judge'."""
-    pend = responses[responses["label_source"] == "pending_judge"].merge(
-        queries[["query_id", "text", "answer"]], on="query_id", how="left"
-    )
-    if pend.empty:
+    correct (media de jueces), judge_std, n_judges, label_source='judge'."""
+    items = judge_items(queries, responses, frac=frac, seed=seed)
+    if items.empty:
         return pd.DataFrame(
-            columns=["query_id", "config_id", "run_id", "correct", "judge_std", "label_source"]
+            columns=["query_id", "config_id", "run_id", "correct", "judge_std", "n_judges", "label_source"]
         )
-    prompts = [
-        JUDGE_PROMPT.format(question=t, reference=a, response=x)
-        for t, a, x in zip(pend["text"], pend["answer"].fillna(""), pend["response_text"], strict=False)
-    ]
-    S = []
-    for jb in judge_backends:
-        sc = []
-        for i in range(0, len(prompts), batch):
-            res = jb.generate(
-                [
-                    GenRequest([{"role": "user", "content": p}], max_tokens=64, temperature=0.0, seed=seed)
-                    for p in prompts[i : i + batch]
-                ]
+    raw = pd.concat(
+        [
+            score_with_judge(items, jb, batch=batch, seed=seed).assign(
+                judge=f"{k}:{getattr(jb, 'name', 'judge')}"
             )
-            sc += [parse_score(x.text) for x in res]
-        S.append([np.nan if s is None else s for s in sc])
-    S = np.array(S, float)
-    return pd.DataFrame(
-        {
-            "query_id": pend["query_id"],
-            "config_id": pend["config_id"],
-            "run_id": pend["run_id"],
-            "correct": np.nanmean(S, axis=0),
-            "judge_std": np.nanstd(S, axis=0),
-            "label_source": "judge",
-        }
+            for k, jb in enumerate(judge_backends)
+        ],
+        ignore_index=True,
     )
+    return merge_judge_scores(raw)[0]
 
 
 def overlay_labels(responses: pd.DataFrame, labels: pd.DataFrame) -> pd.DataFrame:

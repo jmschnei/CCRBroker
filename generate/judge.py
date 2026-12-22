@@ -31,6 +31,40 @@ RESPONSE:
 """
 
 
+# sin referencia (Arena-Hard y otras tareas abiertas): puntuación absoluta de calidad
+JUDGE_PROMPT_NOREF = """You are a strict grader. Given a user QUESTION and an assistant RESPONSE, \
+score the response from 0 (wrong/unhelpful) to 1 (fully correct, complete and helpful). \
+There is no reference answer: judge correctness, completeness and helpfulness yourself. \
+Reply ONLY with JSON: {{"score": <float 0-1>}}.
+
+QUESTION:
+{question}
+
+RESPONSE:
+{response}
+"""
+
+
+def judge_request(question: str, reference, response: str, seed: int = 0) -> GenRequest:
+    """Petición al juez: sin thinking (Qwen3 razona por defecto y 64 tokens no le bastarían) y con
+    el prompt sin referencia cuando la tarea no la tiene."""
+    ref = (
+        "" if reference is None or (isinstance(reference, float) and np.isnan(reference)) else str(reference)
+    )
+    prompt = (
+        JUDGE_PROMPT.format(question=question, reference=ref, response=response or "")
+        if ref.strip()
+        else JUDGE_PROMPT_NOREF.format(question=question, response=response or "")
+    )
+    return GenRequest(
+        messages=[{"role": "user", "content": prompt}],
+        max_tokens=64,
+        temperature=0.0,
+        seed=seed,
+        enable_thinking=False,
+    )
+
+
 def parse_score(text: str):
     m = re.search(r"\{[^{}]*\}", text, flags=re.S)
     try:
@@ -43,15 +77,7 @@ def judge_ensemble(judge_backends, items, seed: int = 0):
     """items: lista de dicts con question/reference/response. Devuelve (media, desviación) por ítem."""
     all_scores = []
     for jb in judge_backends:
-        reqs = [
-            GenRequest(
-                messages=[{"role": "user", "content": JUDGE_PROMPT.format(**it)}],
-                max_tokens=64,
-                temperature=0.0,
-                seed=seed,
-            )
-            for it in items
-        ]
+        reqs = [judge_request(it["question"], it.get("reference"), it["response"], seed) for it in items]
         all_scores.append([parse_score(r.text) for r in jb.generate(reqs)])
     A = np.array([[np.nan if s is None else s for s in col] for col in all_scores], float)
     return np.nanmean(A, axis=0), np.nanstd(A, axis=0)

@@ -355,3 +355,81 @@ def test_drop_duplicates_across_compares_text_not_per_source_ids():
     assert len(q) == 80
     assert q.source_dataset.value_counts().to_dict() == {"a": 50, "b": 20, "c": 10}
     assert q.cluster_id.is_unique
+
+
+def test_judge_request_without_reference_and_merge_agreement():
+    from generate.judge import judge_request
+
+    r = judge_request("Write a poem", "", "roses")
+    assert "REFERENCE" not in r.messages[0]["content"] and r.enable_thinking is False
+    assert "REFERENCE:\n42" in judge_request("6*7?", "42", "42").messages[0]["content"]
+    key = {"query_id": ["q1", "q2", "q3", "q4"], "config_id": ["c"] * 4, "run_id": ["p"] * 4}
+    raw = pd.concat(
+        [
+            pd.DataFrame({**key, "judge": "A", "score": [1.0, 0.0, 1.0, 0.0]}),
+            pd.DataFrame({**key, "judge": "B", "score": [1.0, 0.0, 1.0, np.nan]}),
+            pd.DataFrame({**key, "judge": "C", "score": [0.0, 1.0, 0.0, 1.0]}),
+        ],
+        ignore_index=True,
+    )
+    lab, agree = P2.merge_judge_scores(raw)
+    assert lab.set_index("query_id").n_judges.to_dict() == {"q1": 3, "q2": 3, "q3": 3, "q4": 2}
+    assert np.isclose(lab.set_index("query_id").correct["q4"], 0.5)
+    k = {(p["a"], p["b"]): p for p in agree["pairs"]}
+    assert k[("A", "B")]["n"] == 3 and np.isclose(k[("A", "B")]["kappa"], 1.0)
+    assert np.isclose(agree["min_kappa"], k[("A", "C")]["kappa"]) and agree["min_kappa"] < 0
+    assert np.isclose(agree["judges"]["B"]["missing"], 0.25)
+
+
+def test_judge_one_job_per_judge_then_merge_and_report():
+    """`judge --judge j` por juez (subsample por consulta) → `judge-merge` → puerta de acuerdo en REPORT."""
+    import yaml
+
+    from generate import run_phase2 as RP
+    from routedata.schema import save_table
+
+    mmlu = pd.DataFrame(
+        {
+            "question": [f"q{i}?" for i in range(6)],
+            "options": [["a", "b"]] * 6,
+            "answer": ["B"] * 6,
+            "category": ["x"] * 6,
+        }
+    )
+    arena = pd.DataFrame({"turns": [[{"content": f"write {i}"}] for i in range(10)], "cluster": ["c"] * 10})
+    q = pd.concat(
+        [
+            BQ.normalize(mmlu, "mmlu_pro", BQ.SOURCES["mmlu_pro"]),
+            BQ.normalize(arena, "arena_hard", BQ.SOURCES["arena_hard"]),
+        ],
+        ignore_index=True,
+    )
+    with tempfile.TemporaryDirectory() as d:
+        pool = {
+            "gpu": {"type": "H100", "usd_per_hour": 3.49, "price_date": "x"},
+            "models": {"a": {"revision": "r", "thinking": False}},
+            "judges": [{"name": "org/j1", "revision": "r", "tp": 2}, {"name": "org/j2", "revision": "r"}],
+        }
+        cfg = {
+            "n_pilot": 16,
+            "efforts": ["nothink"],
+            "budgets_tokens": [100, None],
+            "seed": 0,
+            "judge_subsample": 0.5,
+        }
+        for name, obj in (("pool.yaml", pool), ("cfg.yaml", cfg)):
+            yaml.safe_dump(obj, open(os.path.join(d, name), "w"))
+        save_table(q, os.path.join(d, "src", "queries"))
+        out = os.path.join(d, "run")
+        P, C = ["--pool", f"{d}/pool.yaml"], ["--cfg", f"{d}/cfg.yaml"]
+        RP.main(["prepare", *P, *C, "--queries", f"{d}/src", "--out", out])
+        RP.main(["pilot", *P, *C, "--queries", f"{d}/src", "--out", out, "--backend", "mock"])
+        for j in ("org/j1", "org/j2"):
+            RP.main(["judge", "--run-dir", out, *P, *C, "--judge", j, "--backend", "mock"])
+        s1 = pd.read_json(os.path.join(out, "judge_scores_org_j1.jsonl"), lines=True)
+        assert s1.query_id.nunique() == 5 and len(s1) == 5 * 2  # mitad de las 10 abiertas × 2 configs
+        lab, agree = RP._judge_merge(out)
+        assert len(lab) == 10 and (lab.n_judges == 2).all() and len(agree["pairs"]) == 1
+        RP.main(["report", "--run-dir", out, *P, *C])
+        rep = open(os.path.join(out, "REPORT.md"), encoding="utf-8").read()
+        assert "acuerdo_entre_jueces" in rep and "judge_mean" in rep

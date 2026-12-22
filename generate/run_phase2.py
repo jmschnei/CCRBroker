@@ -5,7 +5,13 @@ python -m generate.run_phase2 prepare --pool configs/pool_openweights.yaml --cfg
 python -m generate.run_phase2 pilot   --pool configs/pool_openweights.yaml --cfg configs/configroute_pilot.yaml --queries data/queries --out data/pilot [--backend vllm|mock] [--models m1,m2]
   (`prepare` fija en --out las consultas y la rejilla completa; después, un `pilot --models <m>` por
    modelo puede correr en paralelo, cada uno en su propio shard)
-python -m generate.run_phase2 judge   --run-dir data/pilot --pool configs/pool_openweights.yaml [--backend vllm|mock]
+python -m generate.run_phase2 judge   --run-dir data/pilot --pool configs/pool_openweights.yaml --cfg configs/configroute_pilot.yaml [--judge org/nombre] [--backend vllm|mock]
+  (un juez por llamada, o todos seguidos sin --judge; puntuaciones crudas en judge_scores_<juez>.jsonl.
+   Con `judge_subsample` en --cfg solo se juzga esa fracción de las consultas abiertas, con todas sus
+   configuraciones)
+python -m generate.run_phase2 judge-merge --run-dir data/pilot
+  (junta los judge_scores_*.jsonl en labels_judge.jsonl y mide el acuerdo entre jueces en
+   judge_agreement.json: Pearson y κ por pareja)
 python -m generate.run_phase2 audit-export --run-dir data/pilot --n 150
 python -m generate.run_phase2 audit-import --run-dir data/pilot --sheet data/pilot/audit/audit_sheet_filled.csv
 python -m generate.run_phase2 rescore --run-dir data/pilot
@@ -34,10 +40,31 @@ from .verifiers import verify
 
 
 class _JudgeMock:
-    name = "judge-mock"
+    def __init__(self, name="judge-mock"):
+        self.name = name
 
     def generate(self, reqs):
         return [GenResult('{"score": 0.7}', 10, 5) for _ in reqs]
+
+
+def _judge_file(run_dir, name):
+    return os.path.join(run_dir, f"judge_scores_{name.replace('/', '_')}.jsonl")
+
+
+def _judge_merge(run_dir):
+    files = sorted(f for f in os.listdir(run_dir) if f.startswith("judge_scores_") and f.endswith(".jsonl"))
+    if not files:
+        raise SystemExit(f"no hay judge_scores_*.jsonl en {run_dir}: lanza antes `judge`")
+    raw = pd.concat([pd.read_json(os.path.join(run_dir, f), lines=True) for f in files], ignore_index=True)
+    lab, agree = P2.merge_judge_scores(raw)
+    lab.to_json(os.path.join(run_dir, "labels_judge.jsonl"), orient="records", lines=True)
+    json.dump(agree, open(os.path.join(run_dir, "judge_agreement.json"), "w"), indent=2)
+    print(f"{len(lab)} respuestas con etiqueta de juez ({len(files)} jueces)")
+    for j, d in agree["judges"].items():
+        print(f"  {j}: sin puntuación {d['missing']:.1%}, media {d['mean_score']:.3f}")
+    for p in agree["pairs"]:
+        print(f"  {p['a']} ~ {p['b']}: n={p['n']} pearson={p['pearson']:.3f} kappa={p['kappa']:.3f}")
+    return lab, agree
 
 
 def _pool(path):
@@ -142,6 +169,7 @@ def main(argv=None):
         "prepare",
         "pilot",
         "judge",
+        "judge-merge",
         "audit-export",
         "audit-import",
         "rescore",
@@ -160,6 +188,7 @@ def main(argv=None):
             "--models",
             "--backend",
             "--match",
+            "--judge",
         ):
             p.add_argument(a)
         p.add_argument("--n", type=int)
@@ -215,15 +244,32 @@ def main(argv=None):
         pool = _pool(a.pool)
         q = load_table(os.path.join(a.run_dir, "queries"))
         r = CR.load_responses(a.run_dir)
-        if (a.backend or "vllm") == "mock":
-            judges = [_JudgeMock()]
-        else:
-            from .backends import VLLMBackend
+        specs = [j for j in pool["judges"] if not a.judge or j["name"] == a.judge]
+        if not specs:
+            raise SystemExit(f"juez fuera del pool: {a.judge}")
+        frac = float(cfg.get("judge_subsample") or 1.0)
+        items = P2.judge_items(q, r, frac=frac, seed=cfg.get("seed", 0))
+        print(f"{len(items)} respuestas a juzgar ({items.query_id.nunique()} consultas, fracción {frac})")
+        for j in specs:
+            if (a.backend or "vllm") == "mock":
+                jb = _JudgeMock(j["name"])
+            else:
+                from .backends import VLLMBackend
 
-            judges = [VLLMBackend(j["name"], j["revision"]) for j in pool["judges"]]  # revisión fijada
-        lab = P2.apply_judges(q, r, judges)
-        lab.to_json(os.path.join(a.run_dir, "labels_judge.jsonl"), orient="records", lines=True)
-        print(len(lab), "respuestas juzgadas")
+                jb = VLLMBackend(  # revisión fijada
+                    j["name"],
+                    j["revision"],
+                    tensor_parallel_size=j.get("tp", 1),
+                    use_chat=True,
+                    **(j.get("vllm") or {}),
+                )
+                jb.name = j["name"]
+            sc = P2.score_with_judge(items, jb, batch=int(cfg.get("batch", 64)), seed=cfg.get("seed", 0))
+            sc.to_json(_judge_file(a.run_dir, j["name"]), orient="records", lines=True)
+            print(f"{j['name']}: {len(sc)} puntuaciones, {sc.score.isna().mean():.1%} sin puntuación")
+
+    elif a.cmd == "judge-merge":
+        _judge_merge(a.run_dir)
 
     elif a.cmd == "audit-export":
         q = load_table(os.path.join(a.run_dir, "queries"))
@@ -277,8 +323,10 @@ def main(argv=None):
             if os.path.exists(os.path.join(a.run_dir, "judge_vs_human.json"))
             else None
         )
+        ja_path = os.path.join(a.run_dir, "judge_agreement.json")
+        ja = json.load(open(ja_path)) if os.path.exists(ja_path) else None
         big = [m for m, s in pool["models"].items() if s.get("size_b", 0) >= 30]
-        g = P2.gates(rep, jm, big_models=big, **cfg.get("gates", {}))
+        g = P2.gates(rep, jm, big_models=big, judge_agreement=ja, **cfg.get("gates", {}))
         md = P2.render_report_md(rep, g)
         open(os.path.join(a.run_dir, "REPORT.md"), "w", encoding="utf-8").write(md)
         print(md)
