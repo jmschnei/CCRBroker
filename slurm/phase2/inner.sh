@@ -60,7 +60,7 @@ judge)
     ;;
 
 judge-merge)
-    "$PY" -m generate.run_phase2 judge-merge --run-dir "$RUN_DIR"
+    "$PY" -m generate.run_phase2 judge-merge --run-dir "$RUN_DIR" --cfg "$PILOT_CFG"
     "$PY" -m generate.run_phase2 report --run-dir "$RUN_DIR" --pool "$POOL" --cfg "$PILOT_CFG"
     ;;
 

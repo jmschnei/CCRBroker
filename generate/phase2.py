@@ -15,7 +15,7 @@ import pandas as pd
 
 from routedata.stats import cohen_kappa
 
-from .judge import judge_request, judge_vs_human, parse_score
+from .judge import JUDGE_PROMPT_VERSION, PASS_THRESHOLD, RUBRIC, judge_request, judge_vs_human, parse_score
 
 
 # ------------------------------------------------------------------ análisis del piloto
@@ -128,7 +128,8 @@ def judge_items(queries, responses, frac: float = 1.0, seed: int = 0):
 
 
 def score_with_judge(items, backend, batch: int = 64, seed: int = 0) -> pd.DataFrame:
-    """Puntuación cruda de UN juez: query_id, config_id, run_id, judge, score (NaN si no la dio)."""
+    """Puntuación cruda de UN juez: query_id, config_id, run_id, judge, score (NaN si no la dio) y
+    prompt (versión del prompt del juez)."""
     sc: list = []
     for i in range(0, len(items), batch):
         ch = items.iloc[i : i + batch]
@@ -142,10 +143,11 @@ def score_with_judge(items, backend, batch: int = 64, seed: int = 0) -> pd.DataF
     out = items[["query_id", "config_id", "run_id"]].copy()
     out["judge"] = getattr(backend, "name", "judge")
     out["score"] = [np.nan if s is None else s for s in sc]
+    out["prompt"] = JUDGE_PROMPT_VERSION
     return out
 
 
-def merge_judge_scores(raw: pd.DataFrame, thr: float = 0.5):
+def merge_judge_scores(raw: pd.DataFrame, thr: float = PASS_THRESHOLD):
     """Junta las puntuaciones crudas de varios jueces. Devuelve (capa de etiquetas, acuerdo).
     Capa: correct = media de los jueces que puntuaron, judge_std, n_judges, label_source='judge'.
     Acuerdo: por juez, fracción sin puntuación y media; por pareja, Pearson y κ de Cohen tras
@@ -242,15 +244,22 @@ def export_audit(responses, queries, labels_judge, n=500, seed=0, out_dir="audit
         columns={"text": "question", "answer": "reference", "response_text": "response"}
     )
     sheet["human_score_a"] = ""
-    sheet["human_score_b"] = ""  # 0..1 (o 0/1), dos anotadores
+    sheet["human_score_b"] = ""  # niveles de la rúbrica (0, 0.25, 0.5, 0.75, 1), dos anotadores
     sheet.to_csv(os.path.join(out_dir, "audit_sheet.csv"), index=False)
+    with open(os.path.join(out_dir, "RUBRIC.md"), "w", encoding="utf-8") as fh:
+        fh.write(
+            "# Rúbrica de anotación (la misma que usan los jueces)\n\n"
+            "Puntúa cada respuesta en human_score_a / human_score_b con uno de estos niveles:\n\n"
+            f"{RUBRIC}\n\nUna respuesta cortada se puntúa por lo que llega a dar. "
+            f"Aprobado = nivel ≥ {PASS_THRESHOLD:g}.\n"
+        )
     j[["item_id", "query_id", "config_id", "run_id", "judge_score"]].to_csv(
         os.path.join(out_dir, "audit_key_PRIVATE.csv"), index=False
     )
     return sheet
 
 
-def import_audit(sheet_path, key_path, thr=0.5):
+def import_audit(sheet_path, key_path, thr=PASS_THRESHOLD):
     """Lee la hoja anotada: κ entre anotadores, y acuerdo juez–humano (media de humanos)."""
     s, k = pd.read_csv(sheet_path), pd.read_csv(key_path)
     m = s.merge(k, on="item_id").dropna(subset=["human_score_a", "human_score_b"])

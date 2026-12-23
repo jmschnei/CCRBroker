@@ -150,6 +150,7 @@ def test_pilot_judge_audit():
         assert full.label_source.eq("pending_judge").sum() == 0
         sheet = P2.export_audit(full, q, lab, n=40, out_dir=os.path.join(d, "audit"))
         assert "model" not in "".join(sheet.columns) and "config_id" not in sheet.columns  # ciega
+        assert "0.75: Correct and useful" in open(os.path.join(d, "audit/RUBRIC.md"), encoding="utf-8").read()
         s = pd.read_csv(os.path.join(d, "audit/audit_sheet.csv"))
         s["human_score_a"] = 1.0
         s["human_score_b"] = 1.0
@@ -428,7 +429,11 @@ def test_judge_one_job_per_judge_then_merge_and_report():
             RP.main(["judge", "--run-dir", out, *P, *C, "--judge", j, "--backend", "mock"])
         s1 = pd.read_json(os.path.join(out, "judge_scores_org_j1.jsonl"), lines=True)
         assert s1.query_id.nunique() == 5 and len(s1) == 5 * 2  # mitad de las 10 abiertas × 2 configs
+        old = s1.drop(columns="prompt").assign(judge="org/old")  # puntuaciones de un prompt anterior
+        old.to_json(os.path.join(out, "judge_scores_org_old.jsonl"), orient="records", lines=True)
+        assert (s1.prompt == "rubric-v1").all()
         lab, agree = RP._judge_merge(out)
+        assert "org/old" not in agree["judges"] and agree["threshold"] == 0.75
         assert len(lab) == 10 and (lab.n_judges == 2).all() and len(agree["pairs"]) == 1
         RP.main(["report", "--run-dir", out, *P, *C])
         rep = open(os.path.join(out, "REPORT.md"), encoding="utf-8").read()

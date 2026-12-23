@@ -36,5 +36,8 @@ efforts_by_model:
 batch: 256                   # peticiones por lote a vLLM (más alto = más throughput, checkpoints más espaciados)
 seed: 0
 judge_subsample: 0.2         # en el piloto, juzgar solo el 20 % de las tareas abiertas
+# aprobado = nivel de la rúbrica ≥ 0,75 («correcta y útil, con fallos menores»); lo usan el acuerdo
+# entre jueces y la puerta juez–humano. Fijado el 2026-12-23, antes de juzgar con la rúbrica
+judge_pass_threshold: 0.75
 audit_n: 150                 # auditoría humana reducida en piloto; 500 en la escala completa
 gates: {min_compliance: 0.8, min_pearson: 0.8, min_kappa: 0.7}
