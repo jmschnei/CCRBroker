@@ -8,7 +8,8 @@ python -m generate.run_phase2 pilot   --pool configs/pool_openweights.yaml --cfg
 python -m generate.run_phase2 judge   --run-dir data/pilot --pool configs/pool_openweights.yaml --cfg configs/configroute_pilot.yaml [--judge org/nombre] [--backend vllm|mock]
   (un juez por llamada, o todos seguidos sin --judge; puntuaciones crudas en judge_scores_<juez>.jsonl.
    Con `judge_subsample` en --cfg solo se juzga esa fracción de las consultas abiertas, con todas sus
-   configuraciones)
+   configuraciones. Con `judge_baseline` en --cfg, comparación por parejas contra esa configuración;
+   sin él, rúbrica absoluta)
 python -m generate.run_phase2 judge-merge --run-dir data/pilot [--cfg configs/configroute_pilot.yaml]
   (junta los judge_scores_*.jsonl en labels_judge.jsonl y mide el acuerdo entre jueces en
    judge_agreement.json: Pearson y κ por pareja, binarizando en judge_pass_threshold de --cfg;
@@ -45,16 +46,18 @@ class _JudgeMock:
         self.name = name
 
     def generate(self, reqs):
-        return [GenResult('{"score": 0.7}', 10, 5) for _ in reqs]
+        return [GenResult('{"score": 0.7, "winner": "A"}', 10, 5) for _ in reqs]
 
 
 def _judge_file(run_dir, name):
     return os.path.join(run_dir, f"judge_scores_{name.replace('/', '_')}.jsonl")
 
 
-def _judge_merge(run_dir, thr=None):
-    """Junta solo las puntuaciones hechas con el prompt actual (JUDGE_PROMPT_VERSION)."""
-    from .judge import JUDGE_PROMPT_VERSION, PASS_THRESHOLD
+def _judge_merge(run_dir, thr=None, baseline=None):
+    """Junta solo las puntuaciones hechas con el prompt actual: rúbrica, o parejas contra `baseline`."""
+    from .judge import PASS_THRESHOLD, prompt_version
+
+    version = prompt_version(baseline)
 
     files = []
     for f in sorted(os.listdir(run_dir)):
@@ -62,20 +65,21 @@ def _judge_merge(run_dir, thr=None):
             continue
         df = pd.read_json(os.path.join(run_dir, f), lines=True)
         ver = df["prompt"].iloc[0] if "prompt" in df and len(df) else "sin versión"
-        if ver != JUDGE_PROMPT_VERSION:
-            print(f"  omitido {f}: prompt {ver}, no {JUDGE_PROMPT_VERSION} (vuelve a lanzar ese juez)")
+        if ver != version:
+            print(f"  omitido {f}: prompt {ver}, no {version} (vuelve a lanzar ese juez)")
             continue
         files.append(df)
     if not files:
-        raise SystemExit(f"no hay judge_scores_*.jsonl con el prompt {JUDGE_PROMPT_VERSION} en {run_dir}")
+        raise SystemExit(f"no hay judge_scores_*.jsonl con el prompt {version} en {run_dir}")
     raw = pd.concat(files, ignore_index=True)
     lab, agree = P2.merge_judge_scores(raw, thr=PASS_THRESHOLD if thr is None else thr)
-    agree["prompt"] = JUDGE_PROMPT_VERSION
+    agree["prompt"] = version
     lab.to_json(os.path.join(run_dir, "labels_judge.jsonl"), orient="records", lines=True)
     json.dump(agree, open(os.path.join(run_dir, "judge_agreement.json"), "w"), indent=2)
     print(f"{len(lab)} respuestas con etiqueta de juez ({len(files)} jueces, umbral {agree['threshold']:g})")
     for j, d in agree["judges"].items():
-        print(f"  {j}: sin puntuación {d['missing']:.1%}, media {d['mean_score']:.3f}")
+        cons = f", consistencia entre órdenes {d['consistent']:.1%}" if "consistent" in d else ""
+        print(f"  {j}: sin puntuación {d['missing']:.1%}, media {d['mean_score']:.3f}{cons}")
     for p in agree["pairs"]:
         print(f"  {p['a']} ~ {p['b']}: n={p['n']} pearson={p['pearson']:.3f} kappa={p['kappa']:.3f}")
     return lab, agree
@@ -278,12 +282,16 @@ def main(argv=None):
                     **(j.get("vllm") or {}),
                 )
                 jb.name = j["name"]
-            sc = P2.score_with_judge(items, jb, batch=int(cfg.get("batch", 64)), seed=cfg.get("seed", 0))
+            bs, sd = int(cfg.get("batch", 64)), cfg.get("seed", 0)
+            if cfg.get("judge_baseline"):
+                sc = P2.score_pairwise(items, jb, cfg["judge_baseline"], batch=bs, seed=sd)
+            else:
+                sc = P2.score_with_judge(items, jb, batch=bs, seed=sd)
             sc.to_json(_judge_file(a.run_dir, j["name"]), orient="records", lines=True)
             print(f"{j['name']}: {len(sc)} puntuaciones, {sc.score.isna().mean():.1%} sin puntuación")
 
     elif a.cmd == "judge-merge":
-        _judge_merge(a.run_dir, cfg.get("judge_pass_threshold"))
+        _judge_merge(a.run_dir, cfg.get("judge_pass_threshold"), cfg.get("judge_baseline"))
 
     elif a.cmd == "audit-export":
         q = load_table(os.path.join(a.run_dir, "queries"))

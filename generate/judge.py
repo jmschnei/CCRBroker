@@ -73,6 +73,58 @@ RESPONSE:
 )
 
 
+# Comparación por parejas contra una respuesta base (como Arena-Hard): discrimina mejor que la
+# rúbrica absoluta, con la que las configuraciones buenas quedaban amontonadas en 0,95-0,99
+# (piloto 2, 2026-12-23). Cada ítem se juzga dos veces, con el orden cambiado.
+PAIRWISE_VERSION = "pairwise-v1"
+
+PAIRWISE_PROMPT = """You are an impartial judge. Compare two assistant responses, A and B, to the \
+user QUESTION and decide which one is better overall: more correct, complete and helpful. \
+Do not let the order of the responses, their length or their style influence you. A response \
+that is cut off mid-way is judged by what it actually delivers.
+Reply ONLY with JSON: {{"winner": "A"}}, {{"winner": "B"}} or {{"winner": "tie"}}.
+
+QUESTION:
+{question}
+
+RESPONSE A:
+{a}
+
+RESPONSE B:
+{b}
+"""
+
+
+def prompt_version(baseline: str | None = None) -> str:
+    """Versión con la que se guardan las puntuaciones: rúbrica absoluta, o parejas contra `baseline`
+    (cambiar de base invalida las puntuaciones anteriores)."""
+    return f"{PAIRWISE_VERSION}|{baseline}" if baseline else JUDGE_PROMPT_VERSION
+
+
+def pairwise_request(question: str, a: str, b: str, seed: int = 0) -> GenRequest:
+    return GenRequest(
+        messages=[
+            {"role": "user", "content": PAIRWISE_PROMPT.format(question=question, a=a or "", b=b or "")}
+        ],
+        max_tokens=32,
+        temperature=0.0,
+        seed=seed,
+        enable_thinking=False,
+    )
+
+
+_WINNER = re.compile(r'"?winner"?\s*:\s*"?\s*(A|B|tie)\b', re.I)
+
+
+def parse_winner(text: str):
+    """'A', 'B', 'tie' o None."""
+    m = _WINNER.search(text or "")
+    if not m:
+        return None
+    w = m.group(1)
+    return "tie" if w.lower() == "tie" else w.upper()
+
+
 def judge_request(question: str, reference, response: str, seed: int = 0) -> GenRequest:
     """Petición al juez: sin thinking (Qwen3 razona por defecto y 64 tokens no le bastarían) y con
     el prompt sin referencia cuando la tarea no la tiene."""

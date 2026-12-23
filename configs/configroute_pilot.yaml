@@ -39,5 +39,10 @@ judge_subsample: 0.2         # en el piloto, juzgar solo el 20 % de las tareas a
 # aprobado = nivel de la rúbrica ≥ 0,75 («correcta y útil, con fallos menores»); lo usan el acuerdo
 # entre jueces y la puerta juez–humano. Fijado el 2026-12-23, antes de juzgar con la rúbrica
 judge_pass_threshold: 0.75
+# tareas abiertas por parejas contra la respuesta de esta configuración a la misma consulta (como
+# Arena-Hard), en los dos órdenes: score = tasa de victorias (0, 0,25, ..., 1; la base vale 0,5).
+# Con la rúbrica absoluta las configuraciones buenas quedaban en 0,95-0,99 (piloto 2, 2026-12-23).
+# Con puntuaciones múltiplo de 0,25, «aprobado» (≥ 0,75) equivale a «mejor que la base» (> 0,5)
+judge_baseline: google/gemma-2-9b-it|nothink|def
 audit_n: 150                 # auditoría humana reducida en piloto; 500 en la escala completa
 gates: {min_compliance: 0.8, min_pearson: 0.8, min_kappa: 0.7}

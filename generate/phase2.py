@@ -15,7 +15,17 @@ import pandas as pd
 
 from routedata.stats import cohen_kappa
 
-from .judge import JUDGE_PROMPT_VERSION, PASS_THRESHOLD, RUBRIC, judge_request, judge_vs_human, parse_score
+from .judge import (
+    JUDGE_PROMPT_VERSION,
+    PASS_THRESHOLD,
+    RUBRIC,
+    judge_request,
+    judge_vs_human,
+    pairwise_request,
+    parse_score,
+    parse_winner,
+    prompt_version,
+)
 
 
 # ------------------------------------------------------------------ análisis del piloto
@@ -33,7 +43,8 @@ def analyze_pilot(
     """Por configuración: acierto, tokens, truncados, cumplimiento de longitud, tok/s agregado y
     proyección de GPU-horas/USD a `n_full` consultas. `tp_by_model`: nº de GPUs por modelo.
     `forced`: fracción con respuesta final forzada tras el corte. `judge_mean`/`judged`: media y
-    fracción de las respuestas etiquetadas por el juez (`acc` las mezcla con las del verificador). El cumplimiento admite
+    fracción de las respuestas etiquetadas por el juez; `acc` no las incluye (por parejas, el juez
+    da la tasa de victorias contra la base, no un acierto). El cumplimiento admite
     1,1 × presupuesto (o el corte duro) más los `force_tokens` de la respuesta forzada."""
     r = responses.merge(configs[["config_id", "model", "effort", "budget"]], on="config_id")
     tp_by_model = tp_by_model or {}
@@ -52,7 +63,7 @@ def analyze_pilot(
                 effort=g["effort"].iloc[0],
                 budget=b,
                 n=len(g),
-                acc=float(g["correct"].mean()),
+                acc=float(g.loc[~jud.loc[g.index], "correct"].mean()),
                 labeled=float(g["correct"].notna().mean()),
                 # tareas abiertas puntuadas por el juez (media de jueces, 0-1) y su fracción
                 judge_mean=float(g.loc[jud.loc[g.index], "correct"].mean())
@@ -147,18 +158,63 @@ def score_with_judge(items, backend, batch: int = 64, seed: int = 0) -> pd.DataF
     return out
 
 
+_WIN = {"A": 1.0, "B": 0.0, "tie": 0.5}
+
+
+def score_pairwise(items, backend, baseline: str, batch: int = 64, seed: int = 0) -> pd.DataFrame:
+    """Puntuación por parejas de UN juez contra la respuesta de la configuración `baseline` a la
+    misma consulta. Dos peticiones por ítem (la respuesta como A y como B); score = media de
+    victoria (1), empate (0,5) o derrota (0) en los dos órdenes, así que vale 0, 0,25, ..., 1 y
+    > 0,5 significa «mejor que la base». consistent: los dos órdenes dan el mismo veredicto.
+    Las filas de la propia base valen 0,5 sin juzgar (baseline=True; fuera del acuerdo)."""
+    if baseline not in set(items["config_id"]):
+        raise SystemExit(f"la configuración base {baseline!r} no tiene respuestas entre las juzgadas")
+    base = items[items["config_id"] == baseline].set_index("query_id")["response_text"]
+    out = items[["query_id", "config_id", "run_id"]].copy()
+    out["judge"] = getattr(backend, "name", "judge")
+    out["score"], out["consistent"] = np.nan, np.nan
+    out["baseline"] = items["config_id"].eq(baseline).values
+    out.loc[out["baseline"], "score"] = 0.5
+    todo = [
+        i for i in range(len(items)) if not out["baseline"].iat[i] and items["query_id"].iat[i] in base.index
+    ]
+    for k in range(0, len(todo), batch):
+        idx = todo[k : k + batch]
+        reqs = []
+        for i in idx:
+            q, x, y = items["text"].iat[i], items["response_text"].iat[i], base[items["query_id"].iat[i]]
+            reqs += [pairwise_request(q, x, y, seed), pairwise_request(q, y, x, seed)]
+        res = backend.generate(reqs)
+        for j, i in enumerate(idx):
+            w1, w2 = parse_winner(res[2 * j].text), parse_winner(res[2 * j + 1].text)
+            if w1 is None or w2 is None:
+                continue
+            s1, s2 = _WIN[w1], 1.0 - _WIN[w2]  # en el 2.º orden la respuesta es B
+            out.iat[i, out.columns.get_loc("score")] = (s1 + s2) / 2
+            out.iat[i, out.columns.get_loc("consistent")] = float(s1 == s2)
+    out["prompt"] = prompt_version(baseline)
+    return out
+
+
 def merge_judge_scores(raw: pd.DataFrame, thr: float = PASS_THRESHOLD):
     """Junta las puntuaciones crudas de varios jueces. Devuelve (capa de etiquetas, acuerdo).
     Capa: correct = media de los jueces que puntuaron, judge_std, n_judges, label_source='judge'.
     Acuerdo: por juez, fracción sin puntuación y media; por pareja, Pearson y κ de Cohen tras
-    binarizar en `thr`, sobre los ítems que ambos puntuaron; min_kappa es el peor par."""
+    binarizar en `thr`, sobre los ítems que ambos puntuaron; min_kappa es el peor par.
+    Por parejas, las filas de la base (baseline=True, 0,5 por definición) van a la capa pero no al
+    acuerdo, y cada juez informa además de su consistencia entre los dos órdenes."""
     key = ["query_id", "config_id", "run_id"]
     wide = raw.pivot_table(index=key, columns="judge", values="score", aggfunc="first", dropna=False)
+    lab_wide = wide
+    if "baseline" in raw:
+        bk = raw.loc[raw["baseline"].fillna(False).astype(bool), key]
+        if len(bk):
+            wide = wide[~wide.index.isin(pd.MultiIndex.from_frame(bk))]
     judges = list(wide.columns)
-    lab = wide.reset_index()[key].copy()
-    lab["correct"] = wide.mean(axis=1, skipna=True).values
-    lab["judge_std"] = wide.std(axis=1, ddof=0, skipna=True).values
-    lab["n_judges"] = wide.notna().sum(axis=1).values
+    lab = lab_wide.reset_index()[key].copy()
+    lab["correct"] = lab_wide.mean(axis=1, skipna=True).values
+    lab["judge_std"] = lab_wide.std(axis=1, ddof=0, skipna=True).values
+    lab["n_judges"] = lab_wide.notna().sum(axis=1).values
     lab["label_source"] = "judge"
     lab = lab[lab["n_judges"] > 0].reset_index(drop=True)
     per = {
@@ -169,6 +225,10 @@ def merge_judge_scores(raw: pd.DataFrame, thr: float = PASS_THRESHOLD):
         }
         for j in judges
     }
+    if "consistent" in raw:
+        nb = ~raw["baseline"].fillna(False).astype(bool) if "baseline" in raw else slice(None)
+        for j, c in raw[nb].groupby("judge")["consistent"]:
+            per[j]["consistent"] = float(c.mean())
     pairs = []
     for i, a in enumerate(judges):
         for b in judges[i + 1 :]:

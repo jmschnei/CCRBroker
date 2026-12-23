@@ -438,3 +438,68 @@ def test_judge_one_job_per_judge_then_merge_and_report():
         RP.main(["report", "--run-dir", out, *P, *C])
         rep = open(os.path.join(out, "REPORT.md"), encoding="utf-8").read()
         assert "acuerdo_entre_jueces" in rep and "judge_mean" in rep
+        # por parejas contra una configuración base: las puntuaciones de la rúbrica quedan omitidas
+        yaml.safe_dump({**cfg, "judge_baseline": "a|nothink|def"}, open(os.path.join(d, "cfg.yaml"), "w"))
+        for j in ("org/j1", "org/j2"):
+            RP.main(["judge", "--run-dir", out, *P, *C, "--judge", j, "--backend", "mock"])
+        lab, agree = RP._judge_merge(out, baseline="a|nothink|def")
+        assert agree["prompt"] == "pairwise-v1|a|nothink|def" and len(lab) == 10
+        assert agree["judges"]["org/j1"]["consistent"] == 0.0  # el mock siempre elige A
+
+
+def test_pairwise_against_baseline_both_orders():
+    """Parejas contra la base: dos órdenes por ítem, la base vale 0,5 y queda fuera del acuerdo."""
+    import re
+
+    class Prefers:  # prefiere la respuesta que contiene «good»; empate si ninguna o ambas
+        def __init__(self, name):
+            self.name = name
+
+        def generate(self, reqs):
+            out = []
+            for r in reqs:
+                c = r.messages[0]["content"]
+                a = re.search(r"RESPONSE A:\n(.*)\n\nRESPONSE B:", c, re.S).group(1)
+                b = c.split("RESPONSE B:\n", 1)[1]
+                w = (
+                    "A"
+                    if "good" in a and "good" not in b
+                    else "B"
+                    if "good" in b and "good" not in a
+                    else "tie"
+                )
+                out.append(GenResult(f'{{"winner": "{w}"}}', 10, 3))
+            return out
+
+    class AlwaysA:  # sesgo de posición puro
+        name = "biased"
+
+        def generate(self, reqs):
+            return [GenResult('{"winner": "A"}', 10, 3) for _ in reqs]
+
+    items = pd.DataFrame(
+        {
+            "query_id": ["q1"] * 3 + ["q2"] * 3,
+            "config_id": ["base", "x", "y"] * 2,
+            "run_id": ["p"] * 6,
+            "text": ["Q1"] * 3 + ["Q2"] * 3,
+            "answer": [""] * 6,
+            "response_text": ["meh", "good one", "bad", "good", "good too", "meh"],
+        }
+    )
+    s = P2.score_pairwise(items, Prefers("j1"), "base", batch=2).set_index(["query_id", "config_id"])
+    assert s.score.to_dict() == {
+        ("q1", "base"): 0.5,
+        ("q1", "x"): 1.0,
+        ("q1", "y"): 0.5,
+        ("q2", "base"): 0.5,
+        ("q2", "x"): 0.5,
+        ("q2", "y"): 0.0,
+    }
+    assert s.consistent.dropna().eq(1.0).all() and s.baseline.sum() == 2
+    assert s.prompt.iloc[0] == "pairwise-v1|base"
+    b = P2.score_pairwise(items, AlwaysA(), "base")
+    assert b.loc[~b.baseline, "score"].eq(0.5).all() and b.loc[~b.baseline, "consistent"].eq(0.0).all()
+    lab, agree = P2.merge_judge_scores(pd.concat([s.reset_index(), b], ignore_index=True))
+    assert len(lab) == 6 and agree["pairs"][0]["n"] == 4  # la base no cuenta para el acuerdo
+    assert agree["judges"]["biased"]["consistent"] == 0.0 and agree["judges"]["j1"]["consistent"] == 1.0
