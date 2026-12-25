@@ -445,6 +445,22 @@ def test_judge_one_job_per_judge_then_merge_and_report():
         lab, agree = RP._judge_merge(out, baseline="a|nothink|def")
         assert agree["prompt"] == "pairwise-v1|a|nothink|def" and len(lab) == 10
         assert agree["judges"]["org/j1"]["consistent"] == 0.0  # el mock siempre elige A
+        # auditoría humana por parejas: hoja ciega con A/B al azar y la base sin auditar
+        RP.main(["audit-export", "--run-dir", out, *C, "--n", "4"])
+        sheet = pd.read_csv(os.path.join(out, "audit/audit_sheet.csv"))
+        key = pd.read_csv(os.path.join(out, "audit/audit_key_PRIVATE.csv"))
+        assert len(sheet) == 4 and {"response_a", "response_b", "human_winner_a"} <= set(sheet.columns)
+        assert "config_id" not in sheet.columns and not key.config_id.eq("a|nothink|def").any()
+        assert "`A`, `B` o `tie`" in open(os.path.join(out, "audit/RUBRIC.md"), encoding="utf-8").read()
+        k = key.set_index("item_id").response_is
+        sheet["human_winner_a"] = [k[i] for i in sheet.item_id]  # anotador 1: gana la auditada
+        sheet["human_winner_b"] = ["tie", "Empate", k[sheet.item_id[2]], "x"]  # «x» no cuenta
+        sheet.to_csv(os.path.join(out, "audit/done.csv"), index=False)
+        RP.main(["audit-import", "--run-dir", out, *C, "--sheet", os.path.join(out, "audit/done.csv")])
+        met = json.load(open(os.path.join(out, "judge_vs_human.json")))
+        assert met["mode"] == "pairwise" and met["n"] == 3
+        hl = pd.read_json(os.path.join(out, "labels_human.jsonl"), lines=True)
+        assert sorted(hl.correct.tolist()) == [0.75, 0.75, 1.0] and (hl.label_source == "human").all()
 
 
 def test_pairwise_against_baseline_both_orders():

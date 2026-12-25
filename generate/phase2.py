@@ -332,6 +332,94 @@ def import_audit(sheet_path, key_path, thr=PASS_THRESHOLD):
     return res, m
 
 
+_HUMAN_WIN = {"a": "A", "b": "B", "tie": "tie", "empate": "tie", "=": "tie"}
+
+
+def export_audit_pairwise(responses, queries, labels_judge, baseline, n=150, seed=0, out_dir="audit"):
+    """Auditoría humana por parejas, CIEGA: cada fila es una pregunta con dos respuestas (la de una
+    configuración y la de la base `baseline`) en orden aleatorio; el anotador elige A, B o empate.
+    Muestra estratificada por configuración (todas salvo la base) y filas barajadas. El mapa
+    privado guarda qué letra es la respuesta auditada (response_is) y la puntuación del juez."""
+    os.makedirs(out_dir, exist_ok=True)
+    key = ["query_id", "config_id", "run_id"]
+    j = responses.merge(
+        labels_judge[key + ["correct"]].rename(columns={"correct": "judge_score"}), on=key
+    ).merge(queries[["query_id", "text"]], on="query_id")
+    base = responses[responses["config_id"] == baseline].set_index("query_id")["response_text"]
+    j = j[(j["config_id"] != baseline) & j["query_id"].isin(base.index)]
+    if j.empty:
+        raise ValueError(f"No hay respuestas juzgadas por parejas contra {baseline!r} para auditar")
+    per = int(np.ceil(n / j["config_id"].nunique()))
+    j = pd.concat([g.sample(n=min(per, len(g)), random_state=seed) for _, g in j.groupby("config_id")])
+    j = j.sample(frac=1.0, random_state=seed).head(n).reset_index(drop=True)
+    rng = np.random.default_rng(seed)
+    j["response_is"] = np.where(rng.random(len(j)) < 0.5, "A", "B")
+    j["item_id"] = [
+        hashlib.md5(f"{q}|{c}|{r}|pair".encode()).hexdigest()[:10]
+        for q, c, r in zip(j.query_id, j.config_id, j.run_id, strict=True)
+    ]
+    b = j["query_id"].map(base)
+    a_is_resp = j["response_is"].eq("A")
+    sheet = pd.DataFrame(
+        {
+            "item_id": j["item_id"],
+            "question": j["text"],
+            "response_a": np.where(a_is_resp, j["response_text"], b),
+            "response_b": np.where(a_is_resp, b, j["response_text"]),
+            "human_winner_a": "",
+            "human_winner_b": "",  # A, B o tie, dos anotadores
+        }
+    )
+    sheet.to_csv(os.path.join(out_dir, "audit_sheet.csv"), index=False)
+    with open(os.path.join(out_dir, "RUBRIC.md"), "w", encoding="utf-8") as fh:
+        fh.write(
+            "# Instrucciones de anotación por parejas (el mismo criterio que usan los jueces)\n\n"
+            "Cada fila tiene una pregunta y dos respuestas, A y B. Escribe en human_winner_a (anotador 1)"
+            " y human_winner_b (anotador 2) cuál es mejor en conjunto: `A`, `B` o `tie` si son"
+            " equivalentes.\n\n"
+            "- Mejor = más correcta, completa y útil.\n"
+            "- No te dejes llevar por el orden, la longitud ni el estilo.\n"
+            "- Una respuesta cortada a mitad se juzga por lo que llega a dar.\n"
+            "- Cada anotador trabaja sin ver las respuestas del otro.\n"
+        )
+    j[key + ["item_id", "response_is", "judge_score"]].to_csv(
+        os.path.join(out_dir, "audit_key_PRIVATE.csv"), index=False
+    )
+    return sheet
+
+
+def _human_pair_score(winner, response_is):
+    """Veredicto de un anotador → puntuación de la respuesta auditada (1, 0,5, 0) o NaN."""
+    w = _HUMAN_WIN.get(str(winner).strip().lower()) if pd.notna(winner) else None
+    if w is None:
+        return np.nan
+    return 0.5 if w == "tie" else float(w == response_is)
+
+
+def import_audit_pairwise(sheet_path, key_path, thr=PASS_THRESHOLD):
+    """Lee la hoja por parejas anotada. Cada anotador da 1, 0,5 o 0 a la respuesta auditada; la
+    puntuación humana es la media (misma escala que el juez). κ entre anotadores sobre los tres
+    veredictos y, como en la rúbrica, acuerdo juez–humano binarizando en `thr`. Devuelve
+    (métricas, filas con human_score_a/b numéricos para human_label_layer)."""
+    s, k = pd.read_csv(sheet_path), pd.read_csv(key_path)
+    m = s.merge(k, on="item_id")
+    m["human_score_a"] = [
+        _human_pair_score(w, r) for w, r in zip(m["human_winner_a"], m["response_is"], strict=True)
+    ]
+    m["human_score_b"] = [
+        _human_pair_score(w, r) for w, r in zip(m["human_winner_b"], m["response_is"], strict=True)
+    ]
+    m = m.dropna(subset=["human_score_a", "human_score_b"]).reset_index(drop=True)
+    a, b = m["human_score_a"].values, m["human_score_b"].values
+    res = {
+        "kappa_annotators": float(cohen_kappa(a, b)),  # tres clases: gana, empata, pierde
+        "kappa_annotators_bin": float(cohen_kappa(a >= thr, b >= thr)),
+        **judge_vs_human(m["judge_score"].values, (a + b) / 2, thr),
+        "mode": "pairwise",
+    }
+    return res, m
+
+
 def human_label_layer(merged):
     """Capa de etiquetas humanas (prevalece sobre juez) para los ítems auditados."""
     return pd.DataFrame(

@@ -14,8 +14,9 @@ python -m generate.run_phase2 judge-merge --run-dir data/pilot [--cfg configs/co
   (junta los judge_scores_*.jsonl en labels_judge.jsonl y mide el acuerdo entre jueces en
    judge_agreement.json: Pearson y κ por pareja, binarizando en judge_pass_threshold de --cfg;
    omite las puntuaciones de otra versión del prompt del juez)
-python -m generate.run_phase2 audit-export --run-dir data/pilot --n 150
-python -m generate.run_phase2 audit-import --run-dir data/pilot --sheet data/pilot/audit/audit_sheet_filled.csv
+python -m generate.run_phase2 audit-export --run-dir data/pilot --cfg configs/configroute_pilot.yaml [--n 150]
+python -m generate.run_phase2 audit-import --run-dir data/pilot --cfg configs/configroute_pilot.yaml --sheet data/pilot/audit/audit_sheet_filled.csv
+  (con `judge_baseline` en --cfg, la auditoría es por parejas como el juez: A, B o tie)
 python -m generate.run_phase2 rescore --run-dir data/pilot
   (vuelve a verificar las respuestas guardadas con los verificadores actuales; no ejecuta código:
    las etiquetas de HumanEval se conservan. Copia de seguridad en responses_*.jsonl.bak)
@@ -297,16 +298,27 @@ def main(argv=None):
         q = load_table(os.path.join(a.run_dir, "queries"))
         r = CR.load_responses(a.run_dir)
         lab = pd.read_json(os.path.join(a.run_dir, "labels_judge.jsonl"), lines=True)
-        P2.export_audit(
-            P2.overlay_labels(r, lab), q, lab, n=a.n or 150, out_dir=os.path.join(a.run_dir, "audit")
+        out_dir = os.path.join(a.run_dir, "audit")
+        n = a.n or int(cfg.get("audit_n") or 150)
+        if cfg.get("judge_baseline"):  # por parejas, como el juez
+            P2.export_audit_pairwise(
+                r, q, lab, cfg["judge_baseline"], n=n, seed=cfg.get("seed", 0), out_dir=out_dir
+            )
+        else:
+            P2.export_audit(P2.overlay_labels(r, lab), q, lab, n=n, out_dir=out_dir)
+        print(
+            "hoja ciega:",
+            os.path.join(out_dir, "audit_sheet.csv"),
+            "· instrucciones:",
+            os.path.join(out_dir, "RUBRIC.md"),
         )
-        print("hoja ciega:", os.path.join(a.run_dir, "audit/audit_sheet.csv"))
 
     elif a.cmd == "audit-import":
         thr = cfg.get("judge_pass_threshold")
-        met, merged = P2.import_audit(
-            a.sheet, os.path.join(a.run_dir, "audit/audit_key_PRIVATE.csv"), **({"thr": thr} if thr else {})
-        )
+        kw = {"thr": thr} if thr else {}
+        key = os.path.join(a.run_dir, "audit/audit_key_PRIVATE.csv")
+        pairwise = "human_winner_a" in pd.read_csv(a.sheet, nrows=0).columns
+        met, merged = (P2.import_audit_pairwise if pairwise else P2.import_audit)(a.sheet, key, **kw)
         P2.human_label_layer(merged).to_json(
             os.path.join(a.run_dir, "labels_human.jsonl"), orient="records", lines=True
         )
