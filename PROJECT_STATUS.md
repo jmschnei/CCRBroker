@@ -137,6 +137,25 @@ Cada modelo del pool, evaluado como router que siempre lo elige. Evaluador ofici
 - **Por parejas, los jueces discriminan y casi coinciden (2026-12-24).** Medias 0,44–0,46 y consistencia entre órdenes del 86 % (Qwen3-32B), 75 % (Llama-3.3) y 76 % (Mistral). κ por pares con umbral 0,75: 0,65, 0,69 y 0,69 (Pearson 0,77–0,84); la puerta de 0,7 sigue sin pasar por poco y no se ha movido el umbral. Las configuraciones quedan repartidas: Qwen3-235B sin límite 0,95, Qwen3-8B y DeepSeek-R1 `think_high` 0,83–0,85, gemma 0,50 (base), Llama-3.1-8B 0,43, Qwen3-0.6B 0,10–0,12 y todas las de 100 tokens 0,02–0,24. Dos lecturas, sin verificar: en tareas abiertas el thinking alto no mejora al medio (Qwen3-8B 0,83 frente a 0,85; GLM-Z1 0,78 frente a 0,80), y el presupuesto de longitud penaliza mucho (Qwen3-235B con 500 tokens 0,76), en parte quizá por sesgo de los jueces hacia respuestas largas. La puerta de acuerdo entre jueces es una señal previa; la decisiva es juez–humano.
 - **Auditoría humana por parejas (2026-12-25).** Con `judge_baseline` en el YAML, `audit-export` saca una hoja ciega con la pregunta y las dos respuestas (la auditada y la de gemma) en orden aleatorio, estratificada por configuración (`audit_n` = 150, la base no se audita); cada anotador escribe A, B o tie. `audit-import` convierte los veredictos a la escala del juez (gana 1, empata 0,5, pierde 0; media de los dos anotadores) y mide κ entre anotadores (tres clases y binarizado) y Pearson y κ juez–humano con umbral 0,75. Pendiente: anotar la hoja.
 
+## Fase 2 · Escala completa (preparada el 2026-12-26, sin lanzar)
+
+- **Decisiones del 2026-12-26.** Fuentes añadidas para no depender casi solo de MMLU-Pro. Partición privada del 10 % para el leaderboard; el multilingüe queda como extensión aparte. Las mismas 30 configuraciones del piloto 2, sin podar las dominadas en media.
+- **Configuración** (`configs/configroute_full.yaml`): 8 000 consultas.
+
+  | Fuente | Consultas | Tipo |
+  |---|---:|---|
+  | MMLU-Pro | 2 800 | opción múltiple |
+  | MATH completo (EleutherAI/hendrycks_math, MIT) | 2 000 | matemáticas, estratificado por nivel |
+  | GPQA extended | 546 | opción múltiple |
+  | HumanEval + MBPP (CC-BY-4.0) | 164 + 500 | código, con tests |
+  | BBH (lukaemon/bbh; el original es MIT, el mirror no declara licencia) | 986 | respuesta exacta |
+  | Arena-Hard v0.1 + v2.0 en inglés (Apache-2.0) | 500 + 504 | abiertas, juez por parejas |
+
+- **Comprobado con los datos reales:** las 5 000 respuestas de MATH salen del `\boxed{}` de la solución. La solución de referencia de MBPP pasa sus tests en 498 de 500 casos. Las 6 261 respuestas de BBH se verifican a sí mismas y ninguna de 4 527 respuestas equivocadas se acepta. BBH se queda sin `dyck_languages`, cuya respuesta son solo signos.
+- **Cambios de código:** el verificador exacto compara números como números (la normalización quitaba el signo de «-80»). Las tareas de respuesta exacta piden «Final answer:». El juez guarda cada 25 consultas y se reanuda si se corta. El tiempo de los trabajos de juez es configurable (`JUDGE_TIME`).
+- **Coste, sin verificar:** la proyección del piloto (≈ 37 GPU-horas, ≈ 129 USD) es con su mezcla de fuentes. Con un 13 % de tareas abiertas en vez del 30 %, y BBH con respuestas cortas, la generación debería costar algo menos. El juez sube a ≈ 58 000 comparaciones por juez (1 004 abiertas × 29 configuraciones × 2 órdenes), frente a ≈ 3 500 en el piloto.
+- **Pendiente antes de lanzar:** la auditoría humana del piloto (puerta juez–humano).
+
 ## Fase 0 · Infraestructura
 
 - ✅ SHA de commit fijados para los 9 modelos del pool y los 3 jueces; verificados contra la API de Hugging Face el 2026-11-13 (`revision_checked_at`).

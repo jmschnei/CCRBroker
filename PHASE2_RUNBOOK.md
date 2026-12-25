@@ -62,7 +62,16 @@ Genera `REPORT.md`: acierto, tokens, truncados, cumplimiento de longitud, tok/s 
 5. **Partición privada del 10 %** para el leaderboard: sepárala antes de generar nada y no la uses para ajustar.
 
 ## Paso 5 · Escala completa (tras superar las puertas)
-Mismo flujo con `--cfg` de escala (copia `configroute_pilot.yaml`, sube `n_pilot`, añade `think_high` y presupuestos) y `audit_n` = 500. Mantén `run_id` y revisiones fijos; cualquier cambio de revisión pertenece a DriftRoute, no a ConfigRoute.
+Configuración: `configs/configroute_full.yaml` (decidida el 2026-12-26). Son las 30 configuraciones del piloto 2 sobre 8 000 consultas de 8 fuentes: MMLU-Pro 2 800, MATH completo 2 000, GPQA extended 546, HumanEval 164, MBPP 500, BBH 986, Arena-Hard v0.1 500 y v2.0 en inglés 504. Se aparta un 10 % de cada fuente como partición privada (`eval_only`) al construir las consultas. El juez va por parejas contra gemma-2-9b y juzga todas las tareas abiertas. La auditoría humana es de 500 comparaciones. Mantén `run_id` y revisiones fijos; cualquier cambio de revisión pertenece a DriftRoute, no a ConfigRoute.
+
+    export PILOT_CFG=configs/configroute_full.yaml RUN_DIR=data/full QUERIES_DIR=data/queries_full
+    Q=$(./slurm/phase2/submit.sh queries)                                     # consultas, partición privada y rejilla
+    G=$(DEPENDENCY=afterok:$Q ./slurm/phase2/submit.sh generate | paste -sd: -)
+    J=$(DEPENDENCY=afterok:$G JUDGE_TIME=12:00:00 ./slurm/phase2/submit.sh judge | paste -sd: -)
+    DEPENDENCY=afterok:$J ./slurm/phase2/submit.sh judge-merge               # acuerdo entre jueces y REPORT.md
+    .venv-vllm/bin/python -m generate.run_phase2 audit-export --run-dir $RUN_DIR --cfg $PILOT_CFG
+
+`generate` y `judge` se reanudan: si un trabajo se corta por tiempo, relánzalo con el mismo comando y continúa donde lo dejó. Las consultas con `eval_only=True` se generan y se juzgan como las demás, pero no deben usarse para entrenar ni ajustar routers (`routedata.adapters.base.assert_trainable` lo impide).
 
 ## Limitaciones conocidas
 - «Esfuerzo» = *budget forcing* en dos pasadas (definición operativa); distinto del esfuerzo nativo de modelos propietarios. Decláralo en el artículo.

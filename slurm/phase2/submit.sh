@@ -9,7 +9,7 @@
 #   ./slurm/phase2/submit.sh judge-merge # CPU: junta los jueces, mide su acuerdo y regenera REPORT.md
 #
 # Variables: MODELS=small|large|all|"org/a org/b" (por defecto all)   DEPENDENCY=afterok:<jobid>
-#            JUDGES="org/a org/b" (por defecto, todos los del pool)
+#            JUDGES="org/a org/b" (por defecto, todos los del pool)   JUDGE_TIME (04:00:00; el juez es reanudable)
 #            PARTITION_VLLM (lista de config.sh, sin Blackwell)   REPORT_MEM (32G: enroot descomprime la imagen en memoria)
 #            RUN_DIR (data/pilot)   QUERIES_DIR (data/queries_pilot)   PILOT_CFG (configs/configroute_pilot.yaml)
 # Requiere el entorno de vLLM y los modelos de la Fase 0 (./slurm/phase0/submit.sh setup).
@@ -64,7 +64,7 @@ judge)
         [ -z "${JUDGES:-}" ] || [[ " $JUDGES " == *" $name "* ]] || continue
         sbatch --parsable --export=ALL,JUDGE="$name" --job-name="p2-judge-${name##*/}" \
             --partition="$PARTITION_VLLM" --gpus="$tp" --nodes=1 --ntasks=1 \
-            --cpus-per-task=$((8 * tp)) --mem=$((64 * tp))G --time=04:00:00 ${dep[@]+"${dep[@]}"} \
+            --cpus-per-task=$((8 * tp)) --mem=$((64 * tp))G --time="${JUDGE_TIME:-04:00:00}" ${dep[@]+"${dep[@]}"} \
             slurm/phase2/job.sbatch judge
     done
     ;;

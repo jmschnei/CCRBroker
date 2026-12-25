@@ -125,8 +125,15 @@ def verify_mc(text, gold_letter):
 
 
 def verify_exact(text, gold):
+    """Respuesta corta (BBH): sin mayúsculas ni signos; si la referencia es un número, se compara
+    como número (la normalización quitaría el signo de «-80»)."""
+    pred = extract_final(text)
+    g = _as_number(str(gold).strip())
+    if g is not None:
+        p = _as_number(_strip_math(pred).rstrip("."))
+        return float(p is not None and abs(p - g) <= 1e-9 * max(1.0, abs(g)))
     n = lambda s: re.sub(r"\W+", " ", s.lower()).strip()
-    return float(n(extract_final(text)) == n(str(gold)))
+    return float(n(pred) == n(str(gold)))
 
 
 def run_code_tests(code: str, tests: str, timeout: float = 10.0) -> float:

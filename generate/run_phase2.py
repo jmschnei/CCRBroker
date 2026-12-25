@@ -54,6 +54,46 @@ def _judge_file(run_dir, name):
     return os.path.join(run_dir, f"judge_scores_{name.replace('/', '_')}.jsonl")
 
 
+def _judge_resumable(run_dir, items, jb, name, cfg, chunk_queries: int | None = None):
+    """Puntúa con un juez por bloques de consultas y añade cada bloque a judge_scores_<juez>.jsonl,
+    así un trabajo cortado por tiempo continúa donde lo dejó. Las puntuaciones de otra versión del
+    prompt se apartan a .stale y se empieza de cero."""
+    from .judge import prompt_version
+
+    version = prompt_version(cfg.get("judge_baseline"))
+    path = _judge_file(run_dir, name)
+    done: set = set()
+    if os.path.exists(path):
+        old = pd.read_json(path, lines=True)
+        if len(old) and old.get("prompt", pd.Series(["?"])).iloc[0] == version:
+            done = set(zip(old["query_id"], old["config_id"], strict=True))
+        else:
+            os.replace(path, path + ".stale")
+            print(f"  {os.path.basename(path)}: otra versión del prompt, apartado a .stale")
+    todo_q = [
+        qid
+        for qid, g in items.groupby("query_id", sort=True)
+        if any((qid, c) not in done for c in g["config_id"])
+    ]
+    n = int(chunk_queries or cfg.get("judge_chunk_queries") or 25)
+    bs, sd = int(cfg.get("batch", 64)), cfg.get("seed", 0)
+    print(f"{name}: {len(todo_q)} consultas por juzgar ({len(done)} respuestas ya puntuadas)")
+    for i in range(0, len(todo_q), n):
+        ch = items[items["query_id"].isin(set(todo_q[i : i + n]))].reset_index(drop=True)
+        if cfg.get("judge_baseline"):
+            sc = P2.score_pairwise(ch, jb, cfg["judge_baseline"], batch=bs, seed=sd)
+        else:
+            sc = P2.score_with_judge(ch, jb, batch=bs, seed=sd)
+        sc = sc[[k not in done for k in zip(sc["query_id"], sc["config_id"], strict=True)]]
+        with open(path, "a", encoding="utf-8") as fh:
+            txt = sc.to_json(orient="records", lines=True, force_ascii=False) if len(sc) else ""
+            fh.write(txt if not txt or txt.endswith("\n") else txt + "\n")
+        print(
+            f"  {min(i + n, len(todo_q))}/{len(todo_q)} consultas · {sc.score.isna().mean():.1%} sin puntuación",
+            flush=True,
+        )
+
+
 def _judge_merge(run_dir, thr=None, baseline=None):
     """Junta solo las puntuaciones hechas con el prompt actual: rúbrica, o parejas contra `baseline`."""
     from .judge import PASS_THRESHOLD, prompt_version
@@ -220,7 +260,11 @@ def main(argv=None):
         if a.open_ended:
             src["open_ended"] = pd.read_json(a.open_ended, lines=True)  # debe cumplir el esquema `queries`
         q = BQ.drop_duplicates_across(CR.sample_queries(src, cfg["sources_quota"], seed=cfg.get("seed", 0)))
+        if cfg.get("holdout_private_share"):  # antes de generar nada: partición privada (eval_only)
+            q = BQ.mark_private(q, float(cfg["holdout_private_share"]), seed=cfg.get("seed", 0))
+            print(f"partición privada: {int(q.eval_only.sum())} consultas (eval_only)")
         print(save_table(q, os.path.join(a.out, "queries")), len(q))
+        print(q.groupby("source_dataset").size().to_string())
 
     elif a.cmd == "prepare":
         pool = _pool(a.pool)
@@ -283,13 +327,7 @@ def main(argv=None):
                     **(j.get("vllm") or {}),
                 )
                 jb.name = j["name"]
-            bs, sd = int(cfg.get("batch", 64)), cfg.get("seed", 0)
-            if cfg.get("judge_baseline"):
-                sc = P2.score_pairwise(items, jb, cfg["judge_baseline"], batch=bs, seed=sd)
-            else:
-                sc = P2.score_with_judge(items, jb, batch=bs, seed=sd)
-            sc.to_json(_judge_file(a.run_dir, j["name"]), orient="records", lines=True)
-            print(f"{j['name']}: {len(sc)} puntuaciones, {sc.score.isna().mean():.1%} sin puntuación")
+            _judge_resumable(a.run_dir, items, jb, j["name"], cfg)
 
     elif a.cmd == "judge-merge":
         _judge_merge(a.run_dir, cfg.get("judge_pass_threshold"), cfg.get("judge_baseline"))

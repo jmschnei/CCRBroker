@@ -519,3 +519,118 @@ def test_pairwise_against_baseline_both_orders():
     lab, agree = P2.merge_judge_scores(pd.concat([s.reset_index(), b], ignore_index=True))
     assert len(lab) == 6 and agree["pairs"][0]["n"] == 4  # la base no cuenta para el acuerdo
     assert agree["judges"]["biased"]["consistent"] == 0.0 and agree["judges"]["j1"]["consistent"] == 1.0
+
+
+def test_full_scale_sources_normalize():
+    """Fuentes de la escala completa: MATH (respuesta del \\boxed), MBPP (asserts como tests), BBH
+    (respuesta exacta) y Arena-Hard v2 (prompt directo)."""
+    from generate.prompts import build_messages
+    from generate.verifiers import verify, verify_exact
+
+    math = pd.DataFrame(
+        {
+            "problem": ["1+1?"],
+            "solution": ["So it is $\\boxed{\\frac{1}{2}}$."],
+            "type": ["Algebra"],
+            "level": ["Level 5"],
+        }
+    )
+    q = BQ.normalize(math, "math", BQ.SOURCES["math"])
+    assert q.answer[0] == "\\frac{1}{2}" and q.difficulty[0] == "hard" and validate(q, "queries") == []
+    mb = pd.DataFrame(
+        {
+            "text": ["Add two numbers."],
+            "test_list": [["assert add(1, 2) == 3", "assert add(0, 0) == 0"]],
+            "test_setup_code": [""],
+        }
+    )
+    q = BQ.normalize(mb, "mbpp", BQ.SOURCES["mbpp"])
+    meta = json.loads(q.meta[0])
+    assert meta["task_type"] == "code" and "assert add(1, 2) == 3" in q.text[0]
+    msgs, ttype = build_messages(q.iloc[0])
+    good = "```python\ndef add(a, b):\n    return a + b\n```"
+    assert ttype == "code" and verify(ttype, good, "", tests=meta["tests"])[0] == 1.0
+    assert verify(ttype, good.replace("a + b", "a - b"), "", tests=meta["tests"])[0] == 0.0
+    bbh = pd.DataFrame(
+        {"input": ["What is 2-5?", "Is it valid?"], "target": ["-3", "valid"], "_config": ["x", "y"]}
+    )
+    q = BQ.normalize(bbh, "bbh", BQ.SOURCES["bbh"])
+    msgs, ttype = build_messages(q.iloc[0])
+    assert ttype == "exact" and "Final answer" in msgs[-1]["content"] and q.category.tolist() == ["x", "y"]
+    assert verify_exact("Final answer: -3", "-3") == 1.0 and verify_exact("Final answer: 3", "-3") == 0.0
+    assert (
+        verify_exact("Final answer: (B)", "(B)") == 1.0
+        and verify_exact("Final answer: Valid.", "valid") == 1.0
+    )
+    v2 = pd.DataFrame(
+        {"prompt": ["Write a haiku"], "subcategory": ["creative_writing"], "language": ["English"]}
+    )
+    q = BQ.normalize(v2, "arena_hard_v2", BQ.SOURCES["arena_hard_v2"])
+    assert q.text[0] == "Write a haiku" and json.loads(q.meta[0])["task_type"] == "open"
+
+
+def test_mark_private_per_source():
+    from routedata.adapters.base import EvalOnlyError, assert_trainable
+
+    q = pd.DataFrame(
+        {
+            "query_id": [f"q{i}" for i in range(30)],
+            "source_dataset": ["a"] * 20 + ["b"] * 10,
+            "meta": [json.dumps({"task_type": "mc"})] * 30,
+            "eval_only": False,
+        }
+    )
+    p = BQ.mark_private(q, 0.1, seed=0)
+    assert p.groupby("source_dataset").eval_only.sum().to_dict() == {"a": 2, "b": 1}
+    assert all(json.loads(m).get("private") for m in p.loc[p.eval_only, "meta"])
+    assert BQ.mark_private(q, 0.1, seed=0).eval_only.tolist() == p.eval_only.tolist()  # reproducible
+    try:
+        assert_trainable(p)
+        raise AssertionError("debía impedir entrenar con la partición privada")
+    except EvalOnlyError:
+        pass
+    assert_trainable(p[~p.eval_only])
+
+
+def test_judge_resumes_by_query_chunks():
+    """El juez guarda por bloques de consultas y, si se corta, continúa sin repetir lo hecho."""
+    from generate import run_phase2 as RP
+
+    class Counting:
+        name = "org/j"
+
+        def __init__(self, fail_after=None):
+            self.calls, self.fail_after = 0, fail_after
+
+        def generate(self, reqs):
+            self.calls += 1
+            if self.fail_after is not None and self.calls > self.fail_after:
+                raise RuntimeError("tiempo agotado")
+            return [GenResult('{"winner": "A"}', 10, 3) for _ in reqs]
+
+    n = 6
+    items = pd.DataFrame(
+        {
+            "query_id": np.repeat([f"q{i}" for i in range(n)], 3),
+            "config_id": ["base", "x", "y"] * n,
+            "run_id": "p",
+            "text": "Q",
+            "answer": "",
+            "response_text": "r",
+        }
+    )
+    cfg = {"judge_baseline": "base", "batch": 64, "seed": 0}
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            RP._judge_resumable(d, items, Counting(fail_after=1), "org/j", cfg, chunk_queries=2)
+        except RuntimeError:
+            pass
+        path = os.path.join(d, "judge_scores_org_j.jsonl")
+        assert pd.read_json(path, lines=True).query_id.nunique() == 2  # solo el primer bloque
+        jb = Counting()
+        RP._judge_resumable(d, items, jb, "org/j", cfg, chunk_queries=2)
+        s = pd.read_json(path, lines=True)
+        assert jb.calls == 2 and len(s) == 3 * n and not s.duplicated(["query_id", "config_id"]).any()
+        RP._judge_resumable(d, items, Counting(fail_after=0), "org/j", cfg, chunk_queries=2)  # nada que hacer
+        RP._judge_resumable(d, items, Counting(), "org/j", {**cfg, "judge_baseline": "x"}, chunk_queries=2)
+        assert os.path.exists(path + ".stale")  # otra base: se aparta y se empieza de cero
