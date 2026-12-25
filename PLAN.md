@@ -36,6 +36,10 @@ Resultados macro por dataset (media ± desviación entre cinco splits): random 0
 
 **No declarar completa la Fase 1 aún:** los routers ejecutados son seis baselines implementados para esta evaluación, no cinco métodos publicados reproducidos desde sus implementaciones originales; falta evaluar calidad en RouterArena `sub_10`. Ese split (809 consultas, commit `a4a062ce3313b56bb09c042e1bc37b61d34e3bd8`) está descargado, con `Context`/`Options` preservados y `eval_only`, pero faltan inferencias de candidatos en GPU. La ejecución inicial de ArenaHard sigue disponible separadamente en `outputs/phase1/llmrouterbench_arenahard.json`.
 
+**Actualización (2026-12-07):** reproducidos cinco routers publicados (Avengers, EmbedLLM, GraphRouter, Avengers-Pro, RouteLLM) con sus implementaciones de upstream, split 70/30 y las cinco semillas; cuatro quedan dentro de una desviación del paper y GraphRouter dentro de su propia dispersión (detalle en `PROJECT_STATUS.md`). Para cerrar la Fase 1 faltan RouterArena `sub_10` y la comparación con las baselines locales en el mismo escenario.
+
+**Actualización (2026-12-08):** hecha la comparación en el mismo escenario: los routers superan al mejor modelo único, pero no de forma clara al mejor modelo por dataset, y cierran como mucho el 18 % del hueco hasta el oráculo. RouterArena `sub_10` evaluado con el evaluador oficial para los 7 modelos de 1 GPU (mejor modelo único Qwen3-8B, 58,4 %; al menos un modelo acierta en el 75,8 % de las preguntas). Para cerrar la Fase 1 solo falta RouterArena para Llama-3.1-70B y Qwen3-235B-A22B (en ejecución). Detalle en `PROJECT_STATUS.md`.
+
 **Fase 2 · ConfigRoute (semanas 3–8).** Piloto de 1 000 consultas para calibrar GPU-horas, luego la escala completa (ver §4). Etiquetado: verificadores primero, jueces en conjunto para tareas abiertas, 500 ítems humanos.
 *Entregables:* E3, E7, E8. *Paso si:* el juez alcanza Pearson ≥ 0,8 y κ ≥ 0,7 frente a humanos, y el cumplimiento de la restricción de longitud es ≥ 80 % en los modelos grandes.
 
@@ -64,6 +68,28 @@ Resultados macro por dataset (media ± desviación entre cinco splits): random 0
 1. Haz el piloto de 1 000 consultas y mide tok/s y tokens de salida reales antes de comprometerte.
 2. Reduce el diseño antes de reducir el rigor: 8 000 consultas, 6–8 modelos y 3 niveles de esfuerzo, ≈ 25–30 configs.
 3. Modelos de 70B y 235B necesitan 4–8 GPU (tensor parallel): son los que más encarecen; considera que entren solo en un subconjunto de consultas o por API alquilada de pesos abiertos.
+
+**Recalibración con datos medidos (2026-12-08).** Throughput de la Fase 0 (prefill con 256 peticiones, decode con 64, utilización 0,6, 3,49 USD/GPU-h) y longitudes reales de las respuestas de los 7 modelos de 1 GPU en RouterArena `sub_10` (temperatura 0, thinking desactivado, límite 4096):
+
+| Modelo | Tokens entrada / salida (media) | Salida mediana | Cortadas en 4096 | GPU-h por 1 000 consultas |
+|---|---|---|---|---|
+| Qwen3-0.6B | 253 / 158 | 78 | 14 | 0,004 |
+| Qwen2.5-Coder-7B | 270 / 109 | 62 | 2 | 0,008 |
+| Qwen3-8B | 253 / 116 | 71 | 4 | 0,010 |
+| gemma-2-9b | 254 / 79 | 61 | 0 | 0,011 |
+| Llama-3.1-8B | 272 / 188 | 80 | 18 | 0,015 |
+| GLM-Z1-9B | 245 / 872 | 324 | 62 | 0,057 |
+| DeepSeek-R1-Qwen3-8B | 244 / 1 338 | 646 | 124 | 0,092 |
+| Llama-3.1-70B (4 GPU)* | 272 / 188 | | | 0,136 |
+| Qwen3-235B-A22B (8 GPU)* | 253 / 116 | | | 0,168 |
+
+\* Longitudes supuestas (las de Llama-3.1-8B y Qwen3-8B) hasta que terminen sus respuestas de RouterArena.
+
+- Piloto de 1 000 consultas con los 9 modelos y una configuración: ≈ 0,5 GPU-h de cómputo. En la práctica pesan más la carga de cada modelo y las colas: en RouterArena cada modelo de 1 GPU tardó 4–12 min de reloj por 809 consultas, unas 2–3 veces el cómputo teórico. Aun así, el piloto cuesta pocas GPU-horas.
+- Diseño reducido (8 000 consultas × 9 modelos × 3 niveles de esfuerzo, con salidas de 1×, 3× y 8× la longitud medida, hasta 4096): ≈ 38 GPU-h (≈ 130 USD). Peor caso, todas las salidas de 4096 tokens: ≈ 216 GPU-h (≈ 750 USD); con el factor 2–3 de sobrecoste real, ≈ 650 GPU-h.
+- La salida domina: el coste depende sobre todo de cuántos tokens genera cada configuración, y después del número de GPUs de los modelos grandes. Los modelos de razonamiento generan 7–12 veces más que el resto, y DeepSeek-R1 corta el 15 % de sus respuestas en 4096 tokens: para medir su calidad real el límite debe ser mayor.
+- La cifra de LLMRouterBench (≈ 15,7 s por instancia) resulta muy pesimista con vLLM en lotes: aquí son 0,04–0,3 GPU-s por instancia en los modelos de 1 GPU. El rango se estrecha a ≈ 40–650 GPU-h, sin contar los jueces de la Fase 2 (Qwen3-32B, Mistral-Small-24B, Llama-3.3-70B).
+- Salvedades: las longitudes vienen de preguntas de RouterArena (mucho tipo test); las tareas abiertas de ConfigRoute y los niveles altos de esfuerzo generarán más. El decode se midió con salidas de 256 tokens; con salidas largas el throughput baja. El piloto debe confirmar ambas cosas.
 
 ## 5. Lo que NO he podido hacer (y qué implica)
 

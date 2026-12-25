@@ -17,9 +17,9 @@ N_GPUS     ?= 1
 USD_GPU_H  ?= 1.8
 UTIL       ?= 0.6
 MODEL      ?= Qwen/Qwen3-0.6B
-REQUESTS   ?= 64
-BATCH_SIZE ?= 8
-WARMUP     ?= 8
+CONCURRENCY ?= 8,64,256
+ROUNDS      ?= 3
+WARMUP      ?= 8
 GPU_USD_H  ?=
 GPU_PRICE_SOURCE ?=
 
@@ -103,8 +103,8 @@ budget: venv
 
 .PHONY: phase0-measure
 phase0-measure: venv
-	@$(PY) scripts/benchmark_vllm.py --model "$(MODEL)" --requests $(REQUESTS) \
-		--batch-size $(BATCH_SIZE) --warmup $(WARMUP) --gpu-usd-hour "$(GPU_USD_H)" \
+	@$(PY) scripts/benchmark_vllm.py --model "$(MODEL)" --concurrency $(CONCURRENCY) \
+		--rounds $(ROUNDS) --warmup $(WARMUP) --gpu-usd-hour "$(GPU_USD_H)" \
 		--gpu-price-source "$(GPU_PRICE_SOURCE)"
 
 # ---- Fases ------------------------------------------------------------------

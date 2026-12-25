@@ -140,8 +140,9 @@ cat outputs/phase0/throughput.jsonl
 
 ### Resultado esperado
 Cada ejecución genera una línea JSON en `outputs/phase0/throughput.jsonl` con:
-- `prefill_tokens_per_second`, `decode_tokens_per_second`
-- `usd_per_million_input_tokens`, `usd_per_million_output_tokens`
+- `benchmark.levels`: por cada concurrencia (`CONCURRENCY`, por defecto 8, 64 y 256 peticiones a la vez), prefill y decode medidos por separado (pasada con `max_tokens=1` y pasada de longitud fija con `ignore_eos`, resueltas juntas) y sus precios
+- `prefill_tokens_per_second`, `decode_tokens_per_second` y `usd_per_million_input_tokens`, `usd_per_million_output_tokens` de la concurrencia más alta (servidor con carga)
+- En Slurm: `./slurm/phase0/submit.sh measure` y después `collect` (ver `slurm/phase0/submit.sh`)
 - Meta-hardware (GPU name, count, vLLM version, torch version)
 
 ### Gate de paso Fase 0

@@ -211,7 +211,7 @@ def cmd_report(a, cfg):
         )
         md += [f"## {s0} → {s1}  (eventos: {ev})\n", rep.round(3).to_string(index=False), ""]
     p = os.path.join(a.drift_dir, "DRIFT_REPORT.md")
-    open(p, "w").write("\n".join(md))
+    open(p, "w", encoding="utf-8").write("\n".join(md))
     print("escrito", p)
 
 

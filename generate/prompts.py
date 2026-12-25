@@ -9,6 +9,7 @@ MC_TEMPLATE = (
     "{question}\n\n{options}"
 )
 MATH_TEMPLATE = "Solve the problem. Finish with 'Final answer: <number or expression>'.\n\n{question}"
+EXACT_TEMPLATE = "Answer the question. Finish with 'Final answer: <answer>'.\n\n{question}"
 OPEN_TEMPLATE = "{question}"
 
 
@@ -30,6 +31,8 @@ def build_messages(row, budget: int | None = None, system: str | None = None):
         )
     elif ttype == "math":
         text = MATH_TEMPLATE.format(question=row["text"])
+    elif ttype == "exact":
+        text = EXACT_TEMPLATE.format(question=row["text"])
     else:
         text = OPEN_TEMPLATE.format(question=row["text"])
     msgs = [{"role": "system", "content": system}] if system else []
